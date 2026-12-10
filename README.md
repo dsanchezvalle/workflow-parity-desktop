@@ -29,3 +29,4 @@ npx serve src
 `npm` scripts are intentionally trivial (this is a fixture, not a real
 product): `lint`, `typecheck`, `build`, and `test` are no-ops kept green
 so CI exercises the workflow end-to-end.
+<!-- case2 -->
