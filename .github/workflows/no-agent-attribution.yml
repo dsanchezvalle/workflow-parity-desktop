@@ -1,0 +1,73 @@
+# EXPERIMENT (workflow-template#163) — two-tier variant of no-agent-attribution.
+#   BLOCK  (authorship): agent co-author trailers in commits, or a commit whose
+#          author/committer is an agent identity. These make the agent a repo
+#          contributor, so the check fails.
+#   CLEAN  (noise): "Generated with/by Claude Code / Codex", Claude-Session:,
+#          Codex task links, agent co-author lines in the PR body. Removed from
+#          the PR body automatically; in commit messages only a warning.
+#          Never fails the check.
+name: No agent attribution
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    name: No agent attribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Scan and tidy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          COAUTHOR='co-authored-by:[[:space:]]*claude(( code)?|( (opus|sonnet|haiku|fable)[^<]*))[[:space:]]*<|co-authored-by:[[:space:]]*codex[[:space:]]*<|co-authored-by:[^<]*<noreply@(anthropic|openai)\.com>'
+          NOISE='claude-session:|generated (with|by) \[?(claude code|(openai )?codex)|chatgpt\.com/codex/tasks/'
+          AGENT_ID='noreply@(anthropic|openai)\.com|(claude|codex|openai|anthropic)[^ ]*\[bot\]'
+          fail=0
+
+          # --- PR text: tidy, never fail -----------------------------------
+          if printf '%s\n' "$TITLE" | grep -Eiq "$NOISE|$COAUTHOR"; then
+            echo "::warning::PR title carries an agent mark; edit the title."
+          fi
+          body=$(gh api "repos/$REPO/pulls/$PR" --jq '.body // ""')
+          clean=$(printf '%s\n' "$body" | grep -Eiv "$NOISE|$COAUTHOR" || true)
+          if [ "$clean" != "$body" ]; then
+            removed=$(printf '%s\n' "$body" | grep -Eic "$NOISE|$COAUTHOR" || true)
+            jq -n --arg b "$clean" '{body:$b}' | gh api -X PATCH "repos/$REPO/pulls/$PR" --input - >/dev/null
+            echo "::notice::Removed $removed agent-mark line(s) from the PR body."
+          fi
+
+          # --- Commits -----------------------------------------------------
+          if [ "$COMMITS" -gt 250 ]; then
+            echo "::error::PR has $COMMITS commits; GitHub lists at most 250. Split the PR."
+            exit 1
+          fi
+          rows=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[] |
+            [.sha[0:7], (.commit.author.email // ""), (.author.login // ""),
+             (.commit.committer.email // ""), (.committer.login // ""),
+             (.commit.message | gsub("\n"; " ␤ "))] | @tsv')
+          while IFS=$'\t' read -r sha aemail alogin cemail clogin msg; do
+            [ -z "$sha" ] && continue
+            if printf '%s %s %s %s\n' "$aemail" "$alogin" "$cemail" "$clogin" | grep -Eiq "$AGENT_ID"; then
+              echo "::error::Commit $sha is authored/committed by an agent identity ($aemail / $cemail). Re-commit it as yourself."
+              fail=1
+            fi
+            if printf '%s\n' "$msg" | grep -Eiq "$COAUTHOR"; then
+              echo "::error::Commit $sha has an agent Co-authored-by trailer (makes the agent a contributor). Reword the commit."
+              fail=1
+            elif printf '%s\n' "$msg" | grep -Eiq "$NOISE"; then
+              echo "::warning::Commit $sha carries an agent footer/link. Not blocking; drop it when squash-merging or rewording."
+            fi
+          done <<< "$rows"
+          exit $fail
