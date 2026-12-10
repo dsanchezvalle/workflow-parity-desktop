@@ -30,3 +30,4 @@ npx serve src
 product): `lint`, `typecheck`, `build`, and `test` are no-ops kept green
 so CI exercises the workflow end-to-end.
 <!-- case3a -->
+<!-- case3b -->
