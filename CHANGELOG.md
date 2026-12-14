@@ -1,3 +1,7 @@
+## 2026-12-14
+
+- chore: sync workflow-template (17 changes from upstream)
+
 ## 2026-06-18
 
 - feat(homepage): add footer note (#18)
