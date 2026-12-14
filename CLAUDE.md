@@ -40,20 +40,31 @@ Commits: [Conventional Commits](https://www.conventionalcommits.org/).
 > not matching `^(feat|fix|...): ` are silently dropped from the
 > changelog). Authors writing `wip` or `update` commits will produce
 > empty changelog entries.
+>
+> AI-agent attribution (Claude or Codex co-author trailers,
+> `Claude-Session:`, "Generated with Claude Code / Codex", Codex task links)
+> is switched off in `.claude/settings.json` (Codex:
+> `commit_attribution = ""` in `~/.codex/config.toml`).
+> `no-agent-attribution.yml` fails a PR that would make Claude or Codex a
+> co-author (trailer or agent author/committer identity) and warns on the
+> other marks; human co-authors always pass.
 
 ## Skill index
 
-Invoke these via natural language; the harness routes by description.
+Invoke these via natural language; the harness routes by description. The
+exception is `review-pack`, which is **manual-only** (`/review-pack`) — it
+carries `disable-model-invocation: true`, so the model never auto-triggers it.
 
-| Skill                                          | When to use                                              |
-| ---------------------------------------------- | -------------------------------------------------------- |
-| [analyze](.claude/skills/analyze.md)           | Triage an issue, classify E0–E3, post a plan.            |
-| [start](.claude/skills/start.md)               | Begin implementation after plan approval.                |
-| [code-review](.claude/skills/code-review.md)   | Review plan (pre-impl) or code (pre-merge).              |
-| [review-pack](.claude/skills/review-pack.md)   | Build a neutral context packet for an external reviewer. |
-| [deploy-pipeline](.claude/skills/deploy-pipeline.md) | Pre-deploy checklist for this stack.                     |
-| [changelog-reporter](.claude/skills/changelog-reporter.md) | Append a date-based changelog entry on merge to develop. |
-| [verify-sync](.claude/skills/verify-sync.md)   | Verify CLAUDE.md / AGENTS.md ↔ workflows are in sync.    |
+| Skill                                                       | When to use                                              |
+| ----------------------------------------------------------- | -------------------------------------------------------- |
+| [analyze](.claude/skills/analyze/SKILL.md)                  | Triage an issue, classify E0–E3, post a plan.            |
+| [start](.claude/skills/start/SKILL.md)                      | Begin implementation after plan approval.                |
+| [code-review](.claude/skills/code-review/SKILL.md)          | Review plan (pre-impl) or code (pre-merge).              |
+| [resume](.claude/skills/resume/SKILL.md)                    | Read-only: rehydrate an in-flight issue and report the next step. |
+| [review-pack](.claude/skills/review-pack/SKILL.md)          | Build a neutral context packet for an external reviewer (manual `/review-pack`). |
+| [deploy-pipeline](.claude/skills/deploy-pipeline/SKILL.md)  | Pre-deploy checklist for this stack.                     |
+| [changelog-reporter](.claude/skills/changelog-reporter/SKILL.md) | Append a date-based changelog entry on merge to develop. |
+| [verify-sync](.claude/skills/verify-sync/SKILL.md)          | Verify CLAUDE.md / AGENTS.md ↔ workflows are in sync.    |
 
 ## Project conventions
 
@@ -69,7 +80,7 @@ Hot paths (read these before changing them): src
 
 `analyze` classifies every issue:
 
-- **E0** — direct guidance, no plan needed (typos, single-line fixes, doc tweaks).
+- **E0** — direct guidance + a `Verify:` line, no plan (typos, single-line fixes, doc tweaks).
 - **E1** — short plan (≤5 bullets). Single file or small isolated change.
 - **E2** — standard plan. Multi-file change within one domain.
 - **E3** — full plan + business-impact section. Triggered for any issue
@@ -78,6 +89,31 @@ Hot paths (read these before changing them): src
 > The list above is editable. `analyze` reads it from this file on every
 > invocation — no re-setup needed. Add new high-blast-radius areas as
 > they emerge, remove ones that no longer apply.
+
+Every E1–E3 plan ends with a **completion contract** — `Acceptance`,
+`Out of scope`, `Verify` — that defines "done" before coding (see `analyze`).
+
+## Adversarial review (opt-in)
+
+`start` can run a bounded adversarial review before the push (E2, E3 and
+keyword-boosted E1): an independent reviewer judges the whole diff, each
+verdict is recorded on the issue, and the maintainer is asked only for a
+stop category. Off by default. To opt in, set the value on the line
+below to `codex`. The reviewer CLI, installed and logged in where `start`
+runs, is the first choice; without it `start` asks the reviewer on the PR
+(`@codex review`), and with neither it goes on and records that no review
+ran — a missing reviewer never blocks:
+
+adversarial-reviewer: none
+
+Rounds default to 2; a plan may set `adversarial-rounds: <n>` (1–3) in the
+approved plan comment.
+
+**Foundational principles** — what a review-driven change must never
+break here (a breach stops the loop for the maintainer). List them, or
+leave `none`:
+
+- none
 
 ## What to NOT do here
 

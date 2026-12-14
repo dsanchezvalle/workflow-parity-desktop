@@ -13,6 +13,9 @@
 #      status: in progress  -> In Progress
 #      status: in review    -> In Review
 #      status: done         -> Done
+#      status: blocked      -> In Progress (applied alongside
+#        `status: in progress` when `start` stops for the maintainer;
+#        the board has no Blocked column)
 #
 # 2. Lifecycle events — the transitions whose labels are applied by
 #    OTHER WORKFLOWS with secrets.GITHUB_TOKEN. GitHub suppresses
@@ -74,8 +77,15 @@ jobs:
         && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
-      # Checkout only to read .github/project.env from the default branch.
+      # Read .github/project.env from the repo's DEFAULT branch, never the
+      # PR/merge ref. On pull_request events actions/checkout defaults to the
+      # merge ref, so without an explicit ref a PR could change project.env
+      # (the board number) and move issues to the wrong Project before the
+      # change is reviewed or merged. Pinning to the default branch keeps the
+      # board number a trusted, committed value across every trigger.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
       - name: Resolve project number
         id: project
@@ -126,6 +136,7 @@ jobs:
                   "status: in progress") STATUS="In Progress" ;;
                   "status: in review")   STATUS="In Review" ;;
                   "status: done")        STATUS="Done" ;;
+                  "status: blocked")     STATUS="In Progress" ;;
                   *)
                     echo "::error::Status label '$LABEL' has no Status column mapping. Use the canonical labels from AGENTS.md → Required labels, or extend the mapping in this workflow." >&2
                     exit 1

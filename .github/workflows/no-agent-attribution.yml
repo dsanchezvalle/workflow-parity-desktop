@@ -1,0 +1,95 @@
+# CORE: agnostic
+# Keep AI agents out of a repo's authorship, and keep other agent marks out
+# of its history, without blocking the flow for anything else.
+#
+# FAILS (authorship: GitHub would list the agent as a contributor):
+#   - a `Co-authored-by` trailer for Claude / Claude Code / Claude <model> /
+#     Codex, or any co-author at `noreply@anthropic.com` /
+#     `noreply@openai.com`, in a commit message or in the PR body (a squash
+#     merge can copy the body into the commit);
+#   - a commit whose author or committer is `noreply@anthropic.com` /
+#     `noreply@openai.com`.
+#   Human co-authors always pass, whatever their name ("Jean-Claude",
+#   "Codex Dupont").
+# WARNS only (noise, not authorship): `Claude-Session:`, a "Generated with/by
+#   Claude Code / Codex" footer, a Codex task link (`chatgpt.com/codex/tasks/…`)
+#   in the title, body or a commit message. Mentions of the Codex reviewer bot
+#   (`@codex review`) or "Codex review" are neither.
+#
+# Prevention lives elsewhere: `.claude/settings.json` turns Claude Code's
+# attribution off, and Codex's switch is `commit_attribution = ""` in
+# `~/.codex/config.toml`. This check catches what slips through anyway; see
+# "Agent attribution that slipped through" in AGENTS.md for the fix path.
+#
+# Light by design: no checkout, no dependencies — the API listing of the PR's
+# commits (paginated) and a grep. Never rewrites anything.
+name: No agent attribution
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: No agent attribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Scan PR text, commit messages and commit identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          # Agent co-authors only: human co-authors such as "Jean-Claude",
+          # "Claude Dupont" or "Codex Dupont" must pass.
+          COAUTHOR='co-authored-by:[[:space:]]*claude(( code)?|( (opus|sonnet|haiku|fable)[^<]*))[[:space:]]*<|co-authored-by:[[:space:]]*codex[[:space:]]*<|co-authored-by:[^<]*<noreply@(anthropic|openai)\.com>'
+          NOISE='claude-session:|generated (with|by) \[?(claude code|(openai )?codex)|chatgpt\.com/codex/tasks/'
+          AGENT_EMAIL='noreply@(anthropic|openai)\.com'
+          fail=0
+
+          # PR text. A co-author line in the body fails (a squash merge can
+          # carry it into the commit); noise only warns.
+          if printf '%s\n' "$TITLE" | grep -Eiq "$COAUTHOR|$NOISE"; then
+            echo "::warning::PR title carries an agent mark; edit the title."
+          fi
+          if printf '%s\n' "$BODY" | grep -Eiq "$COAUTHOR"; then
+            echo "::error::PR body names an AI agent as co-author: $(printf '%s\n' "$BODY" | grep -Eio "$COAUTHOR" | head -1)"
+            fail=1
+          elif printf '%s\n' "$BODY" | grep -Eiq "$NOISE"; then
+            echo "::warning::PR body carries an agent mark: $(printf '%s\n' "$BODY" | grep -Eio "$NOISE" | head -1). Not blocking; edit the body."
+          fi
+
+          # The commits endpoint returns at most 250 commits. Above that the
+          # list can't be checked in full, so fail closed instead of passing.
+          if [ "$COMMITS" -gt 250 ]; then
+            echo "::error::PR has $COMMITS commits; GitHub lists at most 250, so the check can't cover them all. Split the PR."
+            exit 1
+          fi
+          rows=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \
+            --jq '.[] | [.sha[0:7], (.commit.author.email // ""), (.commit.committer.email // ""), (.commit.message | gsub("\n"; " ␤ "))] | @tsv')
+          while IFS=$'\t' read -r sha aemail cemail msg; do
+            [ -n "$sha" ] || continue
+            if printf '%s\n%s\n' "$aemail" "$cemail" | grep -Eiq "$AGENT_EMAIL"; then
+              echo "::error::Commit $sha is authored or committed by an AI agent identity ($aemail / $cemail). Re-commit it under your own name."
+              fail=1
+            fi
+            if printf '%s\n' "$msg" | grep -Eiq "$COAUTHOR"; then
+              echo "::error::Commit $sha has an AI agent Co-authored-by trailer. Reword the commit."
+              fail=1
+            elif printf '%s\n' "$msg" | grep -Eiq "$NOISE"; then
+              echo "::warning::Commit $sha carries an agent mark (Claude-Session, Generated with … footer or Codex task link). Not blocking; drop it when you reword or squash."
+            fi
+          done <<< "$rows"
+          if [ "$fail" -ne 0 ]; then
+            echo "Agent authorship found. See \"Agent attribution that slipped through\" in AGENTS.md: reword or re-commit on this branch, then push with --force-with-lease."
+          fi
+          exit $fail

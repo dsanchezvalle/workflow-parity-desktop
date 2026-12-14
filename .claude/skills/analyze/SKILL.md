@@ -1,4 +1,3 @@
-<!-- CORE: agnostic -->
 ---
 name: analyze
 description: Triage a GitHub issue, classify it E0–E3, and post a sized plan as a comment. Works in both desktop (gh CLI) and web/mobile (GitHub MCP) sessions via capability detection. Use when the user says "analyze #N", "triage this issue", or pastes an issue URL and asks how to approach it.
@@ -70,10 +69,10 @@ the two are idempotent.)
 
 | Level | Trigger                                                                            | Plan shape                                                                                          |
 | ----- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| E0    | Typo, single-line fix, doc tweak, label rename, copy change.                       | No plan. One-paragraph guidance.                                                                    |
-| E1    | Single file or two tightly coupled files. Clear, isolated.                         | ≤5 bullets: what, where, test.                                                                      |
-| E2    | Multi-file within one domain. New endpoint, new component, refactor of one module. | Standard plan: goal, files, approach, test plan, rollback.                                          |
-| E3    | Touches a domain in ``. Or: cross-cutting, public-API, data shape.   | Full plan + **Business impact** section + explicit risks + verification steps + rollback procedure. |
+| E0    | Typo, single-line fix, doc tweak, label rename, copy change.                       | No plan. One-paragraph guidance + a `Verify:` line.                                                 |
+| E1    | Single file or two tightly coupled files. Clear, isolated.                         | Short plan: what, where + completion contract.                                                      |
+| E2    | Multi-file within one domain. New endpoint, new component, refactor of one module. | Standard plan: goal, files, approach, test plan, rollback + completion contract.                    |
+| E3    | Touches a domain in ``. Or: cross-cutting, public-API, data shape.   | Full plan + **Business impact** section + explicit risks + verification steps + rollback procedure + completion contract. |
 
 When unsure between two levels, pick the higher one.
 
@@ -101,7 +100,33 @@ issues where the diff is small but the context is risky.
 - Existing tests near those files — they tell you the shape of the seam.
 - Comments thread — past decisions live there.
 
+## Completion contract
+
+Every plan (E1–E3) ends with the three fields below; E0 carries only
+`Verify:`. They define "done" **before** coding, so plan review, code
+review and the merge check all judge against the same list.
+
+- **Acceptance** — 2–5 observable outcomes, each checkable as met / not
+  met. Outcomes, not tasks ("the footer reads X", not "edit the footer").
+- **Out of scope** — what this issue will not change (`none` is valid).
+  Anything found outside the scope during implementation is recorded as a
+  `[follow-up]` comment on the issue and **not fixed in this PR**.
+- **Verify** — exact command(s), runnable from the repo root, each with
+  its expected result. When nothing is executable (copy, docs), write
+  `manual: <what to look at and what it should show>` — never a filler
+  command that proves nothing. A `manual:` check needs a person at
+  verification time, so prefer a command whenever one can show the
+  outcome. Never empty.
+
 ## Plan templates
+
+### E0
+
+```
+**Guidance**
+<one paragraph>
+- Verify: `<command>` → <expected result>
+```
 
 ### E1
 
@@ -109,7 +134,9 @@ issues where the diff is small but the context is risky.
 **Plan**
 - Change: <one sentence>
 - File(s): <paths>
-- Test: <how this gets verified>
+- Acceptance: <2–5 verifiable outcomes>
+- Out of scope: <what this issue will not change, or "none">
+- Verify: `<command>` → <expected result>
 ```
 
 ### E2
@@ -121,6 +148,9 @@ issues where the diff is small but the context is risky.
 - Approach: <2–4 bullets on the strategy>
 - Test plan: <unit + any integration>
 - Rollback: <how to undo if it goes wrong>
+- Acceptance: <2–5 verifiable outcomes>
+- Out of scope: <what this issue will not change, or "none">
+- Verify: `<command>` → <expected result> (one line per command)
 ```
 
 ### E3
@@ -135,6 +165,9 @@ issues where the diff is small but the context is risky.
 - Test plan: <unit, integration, manual checks>
 - Rollback: <step-by-step>
 - Verification post-deploy: <metrics, dashboards, log queries>
+- Acceptance: <2–5 verifiable outcomes>
+- Out of scope: <what this issue will not change, or "none">
+- Verify: `<command>` → <expected result> (one line per command)
 ```
 
 ## Re-run policy
@@ -208,9 +241,7 @@ auto-overwrites the previous artifact.
 
 Apply this section **instead of** the `gh`/sidecar mechanics in the body
 when you are in a web/mobile session without an authenticated `gh`. The
-*what* of every step is unchanged — only the *how* differs. (Keep this
-appendix in sync with the body whenever either changes — see
-[#84](https://github.com/dsanchezvalle/workflow-template/issues/84).)
+*what* of every step is unchanged — only the *how* differs.
 
 ### Tooling contract
 
