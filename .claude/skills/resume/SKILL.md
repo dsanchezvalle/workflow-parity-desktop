@@ -35,7 +35,8 @@ The surfaces win over any memory of the chat. Read in this order:
 3. **Comment timeline** — the approved plan (`analyze` comment + the
    `approved` comment), `[decision]` breadcrumbs (they amend the agreement),
    `[follow-up]` comments (they do **not** — out-of-scope work kept out of
-   this issue), `code-review` verdicts posted on the issue, and the
+   this issue), `[decision log]` comments (they do **not** either — changelog
+   records), `code-review` verdicts posted on the issue, and the
    adversarial-review records: `[adversarial review rN]` (verdicts),
    `[review response rN]` (the implementer's **argument** — never a
    decision, never part of the agreement), `[escalation: finding]` (an

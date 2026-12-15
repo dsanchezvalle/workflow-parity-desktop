@@ -39,7 +39,8 @@ The orchestrator. Runs other skills in sequence, never skips a step.
   as "Plan approved. Moving to In Progress.") never counts, and neither
   does a workflow record (`[decision]`, `[review response …]`, the state
   comment…): agent comments can carry the maintainer's identity. If no
-  dedicated approval exists, stop and ask the human to post one.
+  dedicated approval exists, stop and ask the human to post one. The one
+  exception is the opt-in overnight lane (*Overnight lane mode* below).
 - An E1–E3 plan carries the completion contract (`Acceptance` / `Out of
   scope` / `Verify`; see `analyze`). An E2 or E3 plan without it is
   refused here — the adversarial review and the push gate judge against
@@ -98,6 +99,11 @@ If any precondition fails, **stop** and tell the human exactly which one.
    - stays inside the plan's scope: anything found outside it is posted as
      a `[follow-up]` comment on the issue, not committed (AGENTS.md →
      *Follow-up convention*).
+
+   If the plan marks a decision with `(record)`, write its long-form record
+   from [decision-record.md](decision-record.md) in this branch and link it
+   from the decision's log line at delivery. Keep it true to what was finally
+   built.
 5. **Code review** — first run each `Verify` command from the plan (or
    perform its `manual:` check) and keep the observed result: it is the
    evidence `code-review` checks every `Acceptance` item against. Then invoke `code-review` in `code` mode. If
@@ -173,6 +179,20 @@ If any precondition fails, **stop** and tell the human exactly which one.
   opens it (a pre-push decision goes on the issue and is mirrored to the PR
   when it opens; never demanded before) — per AGENTS.md →
   Decision-breadcrumb convention.
+- **Decision log.** For each item under the plan's `Decisions to log` that
+  **held** through implementation and review, and any lasting decision taken
+  on the way, post one comment on the PR, with the final wording, all on one
+  line:
+
+  ```bash
+  gh pr comment <PR> --body '[decision log] <area>: <what was decided> — <what was ruled out and why>.'
+  ```
+
+  Post it only now, never earlier: a choice reversed before delivery is not
+  logged. Skip one the issue or PR already carries. It is a publication
+  record for the changelog, not a `[decision]`: it neither amends the plan nor
+  closes a finding (AGENTS.md → *Decision-breadcrumb convention*). Nothing to
+  log is fine; never block on it.
 - **Pre-merge freshness check.** The merge itself is the human's call and
   happens after `start` returns, but the freshness gate is part of this
   contract: **immediately before merging**, re-read the PR's current state —
@@ -662,7 +682,8 @@ produced them.
 
 **Does not apply to**:
 - The workflow's own records on the **issue** thread — the plan, the
-  `approved` comment, `[decision]` / `[follow-up]` breadcrumbs, review
+  `approved` comment, `[decision]` / `[follow-up]` breadcrumbs,
+  `[decision log]` comments (on the issue or the PR), review
   verdicts posted on the issue, the adversarial-review records
   (`[adversarial review rN]`, `[review response rN]`,
   `[escalation: finding]`) and the state comment. The issue is
@@ -714,6 +735,38 @@ produced them.
   names, PR title/body, or documentation produced as part of the
   deliverable. See the "Anti-leak rule" section under External output
   style.
+
+## Overnight lane mode
+
+Active when the run's prompt says *Overnight lane run* (the runner
+`.github/scripts/overnight-lane.sh` also sets `WORKFLOW_LANE=overnight`).
+The maintainer opted the issue in with the `lane/overnight` label; nobody
+is watching. Everything above applies, with these changes:
+
+- **Approval.** On an issue with the label, a `[lane approval] plan <id>`
+  record that names the **latest** plan comment counts as the approval.
+  Only the runner posts it, after an APPROVE plan review; never post
+  `[lane approval]` or `[plan review]` yourself.
+- **Step 1, board.** Apply the `status:*` labels only; do not run
+  `project-status-set.sh` (`project-status-labeled.yml` moves the card).
+  The lane profile denies the script and every `gh api` write.
+- **State comment.** Post a new state comment at each boundary instead of
+  editing the current one (readers take the most recently created).
+- **Step 5b runs for every effort** — `--check` answers `run lane …` when
+  the repo opted in. The runner merges only on a reviewer `APPROVE` on the
+  PR head, so a skipped review leaves the PR open.
+- **Never wait for an answer.** Where this skill would ask the human,
+  post `[lane] needs the maintainer: <question>` on the issue, update the
+  state comment (`phase: blocked`, the question as `next step`), and end.
+  A stop category is still `[escalation: finding]` + `status: blocked`.
+- **Re-run.** In lane mode *Re-run policy* does not refuse: each session
+  starts fresh, so a branch, PR or status from an earlier session of the
+  lane is the expected starting point. Check out the issue branch, read
+  the latest state comment and continue from its `next step` (in step 5b,
+  from `adversarial-review.sh --next`). The prompt may name what still
+  blocks the merge (Verify, CI, a review not on the PR head): fix that.
+- **Never merge.** Stop after *Post-push*; the runner checks Verify, CI,
+  the review and the diff size, and merges or leaves the PR open.
 
 ## MCP / web-session overrides
 
@@ -789,6 +842,8 @@ still owns version control; only the GitHub API mechanics differ. The
   placeholder with the 1–3 line verification summary, and write it back
   with `update_pull_request`. If the placeholder is absent (older
   `auto-pr.yml`), append a fresh `## Verification` section instead.
+- **Post-push: decision log.** Post each `[decision log]` comment with
+  `add_issue_comment` on the PR number. Same rules as the body.
 - **Post-push: watch CI** via the PR's check results
   (`get_pull_request_status` or the server's check-runs tool — keep check
   names + conclusions only).

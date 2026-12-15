@@ -170,6 +170,22 @@ review and the merge check all judge against the same list.
 - Verify: `<command>` → <expected result> (one line per command)
 ```
 
+## Decisions to log
+
+When an E2/E3 plan **chooses between real alternatives** whose reason will
+matter after the merge (software, data, UX or graphic design), add a short
+list right before `Acceptance`; omit it otherwise. Optional for E0/E1.
+
+```
+- Decisions to log:
+  - <area>: <what is decided> — <what is ruled out and why>
+```
+
+Only name them here. `start` publishes the ones that held, at delivery, as
+`[decision log]` comments (AGENTS.md → *Decision-breadcrumb convention*). For
+a big or structural E2/E3 decision you may suggest a long-form record as
+well: append `(record)` to that item. Neither is ever required.
+
 ## Re-run policy
 
 Before doing any work, **check whether this issue already has an
@@ -227,6 +243,24 @@ Stop and reply:
 
 The engineer or tech-lead owns the cleanup decision; the skill never
 auto-overwrites the previous artifact.
+
+## Overnight lane mode
+
+When the prompt says *Overnight lane run* (issue labelled
+`lane/overnight`, runner `.github/scripts/overnight-lane.sh`):
+
+- Post the plan as usual and stop. Do not ask for approval: the runner has
+  the plan reviewed and records the approval itself.
+- The lane needs an executable `Verify` (commands, never `manual:`) and an
+  E0/E1 effort. If the issue cannot meet that, post the honest plan anyway
+  (the runner skips it) — never shrink a plan to fit the lane.
+- A question you would ask the human becomes
+  `[lane] needs the maintainer: <question>` on the issue, and you end.
+- **Revision.** When the prompt says the latest plan review requested
+  changes, post a **new** plan comment (same template) that resolves each
+  Bloqueante of the latest `[plan review rN]` record; adjust the effort
+  label if it changed. This is not a re-run: *Re-run policy* does not
+  apply, and the earlier plan stays for the record.
 
 ## Hard rules
 

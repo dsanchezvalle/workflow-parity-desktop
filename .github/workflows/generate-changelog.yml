@@ -15,6 +15,12 @@
 # would carry [skip ci] (the required `ci` check never runs -> PR blocked),
 # and a squash to main folds [skip ci] into its body (silencing back-merge
 # and ci on main). Opt-out per commit via [skip changelog].
+#
+# It also publishes lasting decisions: `[decision log]` comments on recently
+# merged PRs and the issues they close become `- decision(<area>): …` bullets
+# (see .github/scripts/changelog-decisions.sh). That harvest is independent
+# of the commit cut-off and of there being new commits, and it never fails
+# the run: without it, the commit bullets are still written.
 name: Generate Changelog
 
 on:
@@ -23,6 +29,8 @@ on:
 
 permissions:
   contents: write
+  issues: read          # comments of the issues a merged PR closes
+  pull-requests: read   # merged PRs and their comments
 
 jobs:
   generate:
@@ -40,7 +48,19 @@ jobs:
           set -euo pipefail
           LAST_DATE=""
           if [ -f CHANGELOG.md ]; then
-            LAST_DATE=$(grep -m1 -E '^## [0-9]{4}-[0-9]{2}-[0-9]{2}' CHANGELOG.md | awk '{print $2}' || true)
+            # A block that holds only decision bullets does not count: it says
+            # nothing about which commits were already listed, and taking its
+            # date would skip older commits that land later (merge commits).
+            LAST_DATE=$(awk '
+              function counts() { return d != "" && (other || !decisions) }
+              /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ {
+                if (counts()) exit
+                d = $2; decisions = 0; other = 0; next
+              }
+              /^- decision\(/ { decisions = 1; next }
+              /[^ \t\r]/ { other = 1 }
+              END { if (counts()) print d }
+            ' CHANGELOG.md)
           fi
           echo "last_date=${LAST_DATE}" >> "$GITHUB_OUTPUT"
 
@@ -90,8 +110,26 @@ jobs:
             echo '__ENTRIES_EOF__'
           } >> "$GITHUB_OUTPUT"
 
+      - name: Collect logged decisions
+        id: decisions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/changelog-decisions.txt"
+          if ! bash .github/scripts/changelog-decisions.sh CHANGELOG.md > "$OUT"; then
+            echo "::warning::changelog-decisions.sh failed; writing the commit entries only."
+            : > "$OUT"
+          fi
+          if [ -s "$OUT" ]; then
+            echo "has_decisions=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_decisions=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Write CHANGELOG.md
-        if: steps.collect.outputs.has_changes == 'true'
+        if: steps.collect.outputs.has_changes == 'true' || steps.decisions.outputs.has_decisions == 'true'
         env:
           ENTRIES: ${{ steps.collect.outputs.entries }}
         run: |
@@ -103,10 +141,15 @@ jobs:
           path = pathlib.Path("CHANGELOG.md")
           text = path.read_text() if path.exists() else ""
 
-          # Parse new entries from env: each line is "DATE|SUBJECT".
-          # Group by commit date; prefix each subject with "- " for markdown.
+          # Parse new entries: each line is "DATE|SUBJECT". Commits come from
+          # env, decisions from the file the previous step wrote (same shape).
+          # Group by date; prefix each subject with "- " for markdown.
+          new_entries = os.environ.get("ENTRIES", "").splitlines()
+          decisions = pathlib.Path(os.environ["RUNNER_TEMP"]) / "changelog-decisions.txt"
+          if decisions.exists():
+              new_entries += decisions.read_text(encoding="utf-8").splitlines()
           new_by_date = collections.defaultdict(list)
-          for line in os.environ.get("ENTRIES", "").splitlines():
+          for line in new_entries:
               if "|" not in line:
                   continue
               date, subject = line.split("|", 1)
@@ -200,7 +243,7 @@ jobs:
           PY
 
       - name: Commit
-        if: steps.collect.outputs.has_changes == 'true'
+        if: steps.collect.outputs.has_changes == 'true' || steps.decisions.outputs.has_decisions == 'true'
         run: |
           set -euo pipefail
           git config user.name  'github-actions[bot]'

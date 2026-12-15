@@ -39,6 +39,29 @@ release boundary). Locally, the user can invoke it manually.
    release PR and silence back-merge on the squash to main. The
    workflow excludes this commit from future runs by matching its subject.
 
+## Logged decisions
+
+On every run, `.github/scripts/changelog-decisions.sh` also publishes lasting
+decisions (AGENTS.md → *Decision-breadcrumb convention*):
+
+- **Source:** conversation comments that start with `[decision log]`, on the
+  last 30 PRs merged into `develop` and on the issues their bodies close
+  (`Closes #N`). Only comments by an owner, member or collaborator count.
+  Plain `[decision]` comments and review records are never published.
+- **Line:** `- decision(<area>): <text> (#<PR>)` under the PR's merge date.
+  First line of the comment only, as plain text: HTML and mentions are
+  neutralized and closing keywords dropped. A comment without `<area>:` is
+  filed under `general`.
+- **When:** independent of the date cut and of new commits. A comment posted
+  after the merge, or missed because the API failed, is published on a later
+  push while its PR is among the last 30.
+- **Once:** a decision whose area and text are already in `CHANGELOG.md` is
+  skipped. If an issue has several PRs, the oldest one gets the line.
+- **To correct or remove a line,** edit (or delete) both the comment and the
+  changelog line. Changing only one brings the other version back on the next
+  run.
+- An API failure logs a warning; the commit entries are written anyway.
+
 ## Format invariants
 
 - No version numbers. No `vX.Y.Z` headings.
@@ -53,5 +76,5 @@ release boundary). Locally, the user can invoke it manually.
 - Never include the closing-keyword form (`fixes #123`); use the bare
   reference `(#123)`. Closing keywords on `develop` would close the issue
   prematurely.
-- If the workflow runs with no new commits to report, exit 0 and write
-  nothing.
+- If the workflow runs with no new commits and no new logged decisions,
+  exit 0 and write nothing.
