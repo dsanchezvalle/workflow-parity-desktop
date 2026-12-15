@@ -110,6 +110,10 @@ agreement change: it records work deliberately kept out of this PR. Do not
 expect it in the diff; if the diff implements it anyway, flag it under
 **Scope**.
 
+A `[decision log]` comment is a publication record for the changelog, **not**
+an agreement change: it neither amends the plan nor closes a finding. Only a
+`[decision]` does. Never request changes because one is missing.
+
 This guards a concrete failure mode: anchoring on the frozen original plan and
 re-flagging accepted scope extensions as blockers on every subsequent pass.
 The `[decision]` breadcrumbs that `start` and `code-review` already post (see

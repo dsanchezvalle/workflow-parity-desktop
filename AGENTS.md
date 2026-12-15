@@ -255,7 +255,11 @@ merged commits since the last entry. **No version numbers.** Format:
 ```
 ## YYYY-MM-DD
 - <type>: <subject> (#<issue>)
+- decision(<area>): <text> (#<PR>)
 ```
+
+The `decision(…)` lines come from `[decision log]` comments on merged PRs and
+the issues they close (see *Decision-breadcrumb convention*).
 
 ### verify-sync
 
@@ -288,7 +292,8 @@ documented (the check greps `AGENTS.md` for every `*.yml` basename).
 - `issue-status-default` — applies `status: backlog` to newly opened
   issues so every issue starts from a known state.
 - `generate-changelog` — appends a date-grouped entry to `CHANGELOG.md`
-  on push to `develop`.
+  on push to `develop`, including `[decision log]` comments
+  (`.github/scripts/changelog-decisions.sh`).
 - `clean-merged-branch` — deletes the feature branch after squash-merge.
 - `back-merge` — opens a back-merge PR from `main` into `develop` after
   a release so `develop` never falls behind.
@@ -356,6 +361,38 @@ gets through anyway:
   label change, so the cleared escalation stays historical.
 - Any failed `verify-sync` → block push; do not proceed.
 
+## Overnight lane (opt-in)
+
+`.github/scripts/overnight-lane.sh` runs on the maintainer's machine, on a
+schedule the maintainer sets up. It takes open issues labelled
+`lane/overnight` that are small (E0/E1, type
+`fix|docs|test|chore|refactor`, no keyword booster or E3 domain, an
+executable `Verify`). For each one it runs fresh agent sessions in
+*Overnight lane mode* (see `analyze` and `start`) under
+`.claude/lane-settings.json`, which adds denies only.
+
+- **Plan approval:** on a labelled issue, the runner reviews the latest
+  plan (`adversarial-review.sh --plan-round`) and, on APPROVE with no
+  stop tag, posts `[lane approval] plan <id> @ <version>`. That record
+  counts as the approval of that plan only, and only while the label is on
+  the issue. Editing the plan voids it: the edited plan is reviewed again. The
+  agent never posts it. A plain `approved` comment does not skip that
+  review in the lane. Outside the lane the dedicated `approved` comment
+  stays the only approval.
+- **Merge:** the runner (never the agent) squash-merges into `develop`,
+  pinned to the PR head. It does so only when `Verify` passes on that head,
+  CI is green, the last `[adversarial review rN]` is APPROVE on that head
+  with no `[stop:` tag, no PR feedback is newer than it (the pre-merge
+  freshness check), there is no active escalation and the review ran,
+  the diff stays within the size caps, and no changed path matches an E3
+  domain or booster keyword. Otherwise the PR stays open, and the reason
+  goes in the issue's `[lane] <outcome> — <reason>` comment.
+- **Ledger:** the agent posts with the maintainer's account, so the runner
+  trusts a `[lane approval]`, `[plan review rN]` or `[adversarial review rN]`
+  only if its id is in its local ledger and the comment was never edited (written by the runner and `adversarial-review.sh`,
+  never by the agent). A review done on the PR (layer 2) leaves the PR open.
+- Never `main`, never a release. Each merge is one squash, so it can be reverted.
+
 ## Required labels
 
 The setup script creates this exact set via `gh label create`. Skills and
@@ -379,6 +416,11 @@ loudly so the readiness check catches it.
   when the adversarial review stops for the maintainer (escalation). The
   board keeps the card in *In Progress*; the stop's recovery removes the
   label (see `start` → *Adversarial review*).
+
+**Lane** (opt-in, applied by the maintainer only):
+
+- `lane/overnight` — the issue may go through the overnight lane (see
+  *Overnight lane*). Removing it withdraws the issue and its lane approval.
 
 **Type** (applied by humans on issue creation; `start` reads it to pick the
 branch prefix):
@@ -467,6 +509,38 @@ on re-review via its *Comment precedence (anti-anchoring)* rule — a later
 `[decision]` recording an accepted scope change is respected, not re-flagged
 as a plan deviation on the next pass.
 
+**Lasting decisions — `[decision log]`.** A `[decision]` explains a change
+of course and stays in the thread. A decision worth finding later (what was
+chosen, what was ruled out and why) gets its own one-line comment, which
+`generate-changelog` publishes in `CHANGELOG.md`:
+
+```
+[decision log] <area>: <what was decided> — <what was ruled out and why>.
+```
+
+Example:
+
+```
+[decision log] checkout screen: one-page form — 3-step wizard ruled out, users dropped at step 2.
+```
+
+Keep it on one line: only the first line of the comment is published.
+
+- `area` is free text: a module, a screen, "design system", "data"… It
+  covers software and UI / graphic design alike.
+- Post it on the issue **or** the PR, as a normal comment by a maintainer
+  (or an agent using their account). One surface is enough, no mirroring.
+  Comments by anyone else are not published.
+- It is a publication record: it does **not** amend the agreement and does
+  **not** close a review finding. If a lasting decision also changes the
+  approved plan, post both comments.
+- `start` posts the ones the plan listed under `Decisions to log` at
+  delivery, once the PR exists, with the final wording. Anyone may add one
+  later: it is published while its PR is among the last 30 merged.
+- A big or structural decision may also get a long-form record (template:
+  `.claude/skills/start/decision-record.md`); link it from the line. Nothing
+  checks for a log entry or a record, and nothing blocks without them.
+
 ## Follow-up convention
 
 The plan's **completion contract** (`Acceptance` / `Out of scope` /
@@ -540,7 +614,10 @@ never by repeating `last step`.
 
 ## Invariants
 
-- `start` never runs without an approved plan comment.
+- `start` never runs without an approved plan comment (in the overnight
+  lane: a `[lane approval]` that names the latest plan).
+- Only the overnight lane's runner merges without a human, and only into
+  `develop` when every merge check passes (see *Overnight lane*).
 - `code-review (plan)` never runs without a plan in the issue.
 - A skill never edits another skill's output.
 - The setup conversation (`/workflow-setup`) is the only entry point that
