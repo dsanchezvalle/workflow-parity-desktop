@@ -1,6 +1,8 @@
 ## 2026-12-15
 
 - chore: sync workflow-template (12 changes from upstream)
+- decision(about page): plain mailto link — contact form ruled out, there is no backend to receive it. (#40)
+- decision(design system): contact line uses body text style, not a &lt;button&gt; — a second call to action ruled out, #39, cc @​dsanchezvalle. (#40)
 
 ## 2026-12-14
 
