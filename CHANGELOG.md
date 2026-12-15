@@ -1,3 +1,7 @@
+## 2026-12-15
+
+- chore: sync workflow-template (12 changes from upstream)
+
 ## 2026-12-14
 
 - chore: sync workflow-template (17 changes from upstream)
