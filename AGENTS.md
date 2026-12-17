@@ -11,6 +11,10 @@ setup `context.yml`.
 ```
 issue (Backlog)
   └─► analyze
+        ├─► macro check: one issue, several, or an epic? (see *Macro triage*)
+        │     └─► if it splits: `[split proposal]` → human approves once
+        │           → `epic.sh split --apply` creates the pieces; each piece
+        │             re-enters here (E0/E1 pieces arrive with their plan)
         └─► plan posted on issue, label `effort/E{n}` applied
               └─► human approves on the issue
                     └─► start
@@ -141,10 +145,16 @@ Outputs: a comment on the issue containing
   1. one-line restatement of the request,
   2. effort classification (E0–E3) with the reason,
   3. a plan sized to the effort, ending in the completion contract
-     (`Acceptance` / `Out of scope` / `Verify`; E0: `Verify` only),
+     (`Acceptance` / `Out of scope` / `Verify`; E0: `Verify` only) and an
+     `Exec: <model>/<effort>` line,
   4. open questions for the human, if any.
-Side-effects: applies `effort/E{n}` label.
+Side-effects: applies `effort/E{n}` label. On an opted-in repo, an E3 plan
+also gets one non-blocking `[plan review r1]` from the reviewer.
 Constraints: must not create a branch, must not write code.
+Macro check: before sizing, decides whether the request is one issue,
+several independent issues or an epic (see *Macro triage*). When it
+splits, the output is a `[split proposal]` instead of a plan, and no
+`effort/*` label is applied to the issue being split.
 
 ### start
 
@@ -154,13 +164,18 @@ Preconditions:
     whose point is the approval — `approved`; a comment that merely contains
     the word, or a workflow record, never counts),
   - an E2/E3 plan carries the completion contract,
+  - the issue is not an epic (`type/epic`): epics are never started, their
+    children are,
   - working tree is clean,
   - default branch is `develop`.
 Steps:
   1. Move issue to In Progress.
-  2. Create branch from `develop`: `<type>/<issue>-<slug>`.
+  2. Create branch from `develop`: `<type>/<issue>-<slug>`. For a
+     delivery group, `<issue>` is the group's first member (see *Macro
+     triage*).
   3. Run `code-review` in `plan` mode against the approved plan.
-  4. Implement, committing logically (Conventional Commits); out-of-scope
+  4. Implement through the `implementer` subagent on the plan's `Exec`
+     profile, committing logically (Conventional Commits); out-of-scope
      findings become `[follow-up]` comments, not commits.
   5. Run the plan's `Verify` commands, then `code-review` in `code` mode
      (at most 2 `REQUEST CHANGES`).
@@ -280,9 +295,12 @@ documented (the check greps `AGENTS.md` for every `*.yml` basename).
 - `ci` — runs the project's lint, typecheck, and test commands on every
   PR to `develop` and on push to `develop` / `main`.
 - `auto-pr` — opens a PR to `develop` when a feature branch is pushed,
-  linking it to the originating issue via `Closes #N`.
+  linking it to the originating issue via `Closes #N` (one line per member
+  when the issue leads a delivery group).
 - `project-status` — fires on PR open / merge events and updates the
-  linked issue's `status:*` label and Project v2 Status field.
+  `status:*` label and Project v2 Status field of the branch issue and of
+  every delivery-group member the PR closes, then syncs their parent epic
+  (`.github/scripts/epic.sh sync`).
 - `project-status-labeled` — server-side Project v2 board sync. Listens to
   `issues: labeled` and PR open/merge events and moves the board card to the
   matching column, reading the number from `.github/project.env` (falling
@@ -290,7 +308,13 @@ documented (the check greps `AGENTS.md` for every `*.yml` basename).
   web/mobile sessions with no session-side sidecar, and is idempotent with
   the `project-status-set.sh` sidecar the desktop skills call.
 - `issue-status-default` — applies `status: backlog` to newly opened
-  issues so every issue starts from a known state.
+  issues so every issue starts from a known state (an issue opened with a
+  `status:*` label already has one and is left alone).
+- `epic-status` — keeps an epic in line with its children on issue
+  opened / closed / reopened / `status: in progress` events: links a child
+  that only carries the parent marker, moves the epic to in progress, closes
+  it with its last child, reopens it when a child reopens
+  (`.github/scripts/epic.sh sync`).
 - `generate-changelog` — appends a date-grouped entry to `CHANGELOG.md`
   on push to `develop`, including `[decision log]` comments
   (`.github/scripts/changelog-decisions.sh`).
@@ -393,6 +417,37 @@ executable `Verify`). For each one it runs fresh agent sessions in
   never by the agent). A review done on the PR (layer 2) leaves the PR open.
 - Never `main`, never a release. Each merge is one squash, so it can be reverted.
 
+## Model and effort per phase
+
+A strong model plans; a cheaper one executes a detailed plan.
+
+| Phase | Default | E2, E3 or business logic |
+| --- | --- | --- |
+| Planning (`analyze`) | `opus` / `medium` | `opus` / `high` |
+| Execution (`implementer` subagent) | `sonnet` / `medium` | `sonnet` / `high` |
+| Reviews (`code-review`, plan and code) | session model / `high` | same |
+
+Effort levels: `low < medium < high < xhigh < max`. The workflow never picks
+`xhigh` or `max` on its own. *Business logic* means a rule the business
+depends on: prices, calculations, permissions, states and their transitions.
+
+- **The plan decides.** Its last line, `Exec: <model>/<effort>`, sets the
+  execution profile. The maintainer may edit it before approving. Missing or
+  invalid → the default of the table for the issue's effort.
+- **Escalation.** Two Verify or CI failures on a profile move the next fix
+  one step up, `sonnet/medium` → `sonnet/high` → `opus/high`, and never
+  further (`start` → *Implementation and escalation*).
+- **Fable is opt-in.** `premium-model: off` in `CLAUDE.md` (the default, also
+  when the line is absent) keeps it out of planning and execution. Only the
+  maintainer sets it to `fable`. Escalation never uses it.
+- **Overnight lane.** The runner opens `analyze` sessions on `opus/medium`
+  and `start` sessions on the approved plan's `Exec`.
+- **What overrides this.** `CLAUDE_CODE_EFFORT_LEVEL` in the environment wins
+  over every effort set here: leave it unset. So does
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` over the subagent's model. Claude Code
+  before v2.1.292 cannot set a subagent's effort per launch: the implementer
+  then stays on `medium`, whatever `Exec` says.
+
 ## Required labels
 
 The setup script creates this exact set via `gh label create`. Skills and
@@ -426,6 +481,11 @@ loudly so the readiness check catches it.
 branch prefix):
 
 - `type/feat`, `type/fix`, `type/docs`, `type/refactor`, `type/chore`, `type/test`
+
+**Epic** (applied by `epic.sh split --apply` from an approved split):
+
+- `type/epic` — the parent issue of an epic. It carries no `effort/*`
+  label and is never started; `epic-status.yml` moves it with its children.
 
 Notes:
 
@@ -556,11 +616,147 @@ untouched code — is **not fixed in this PR**. Record it on the issue:
 One comment per item, posted by the skill that finds it (`start`,
 `code-review`). The agent only **lists** follow-ups; opening an issue for
 one is the engineer's call (`gh issue create` stays off the allowlist).
+The one exception is a piece of an approved split: `epic.sh split --apply`
+creates exactly the pieces of the approved `[split proposal]`, nothing else
+(see *Macro triage*). A follow-up the agent thinks should become a piece is
+marked `[follow-up] split: <what> — <why>` and goes into the next split
+proposal only if the engineer asks for one.
 Scope grows only when the engineer accepts it in the thread — then it is a
 scope adjustment and takes a `[decision]` breadcrumb, not a `[follow-up]`,
 and that breadcrumb **extends the contract** in the *Scope added* format
 (see *Decision-breadcrumb convention*), so the added work is judged like
 the rest.
+
+## Macro triage
+
+`analyze` sizes **one** issue. Before it does, it asks a cheaper question:
+is this one issue, several independent issues, or an epic? When nothing
+signals a split, it goes on exactly as before — a lone E0 costs nothing
+more. GitHub-native parts only: sub-issues, "blocked by" dependencies,
+milestones and one label (`type/epic`; issue types exist only for
+organizations).
+
+**Signals** (any one opens the check):
+
+- **A — several asks.** The issue holds two or more requests that could each
+  ship and be reverted on its own (a list of notes, "and also…").
+- **B — mixed risk.** Pieces fall in different `` entries, or
+  an E3 piece comes with non-E3 parts that can be separated.
+- **C — an open epic fits.** List **all** open `type/epic` issues
+  (paginated). One fits when it shares the piece's area and its outcome
+  names what the issue asks. This is a suggestion inside the proposal,
+  never a conclusion.
+- **D — growth during `start`.** Before proposing a *Scope added*, `start`
+  checks whether the addition is in another area or would raise the effort
+  level. If so it recommends a split instead: a `[follow-up] split: …`. The
+  approved plan does not change and the work done stays. If the engineer
+  accepts the scope anyway, the *Scope added* rule applies as before.
+- **E — asked.** "split #N" on an issue that grew.
+
+**Decision rules, in order:**
+
+1. **Hard limits.** An E3 piece ships alone: no shared issue, no shared PR.
+   Different E3 domains never mix.
+2. **Dependencies.** If B needs A, B waits on A (`After: S1` → a native
+   "blocked by"). B never rides in A's PR when A is E3.
+3. **One issue** — one outcome, one area, one risk level: today's flow.
+4. **Several independent issues** — each piece ships and reverts alone and
+   they share no outcome. A batch (a round of feedback) takes an optional
+   **milestone**, never a parent.
+5. **Epic** — the pieces share an outcome that fits one checkable sentence
+   ("when all of this ships, X is true") **and** there are 3+ pieces, or 2
+   with one E2+. A parent issue with sub-issues.
+
+**Area** = the top-level directory of the files a piece touches; when
+`CLAUDE.md` declares *Hot paths*, the first matching entry.
+
+**Delivery groups.** Up to 3 E0/E1 pieces of the same area, no keyword
+booster, may share one branch and PR. E2 ships alone; E3 always ships alone.
+The group's first member is the **primary**: the branch is named after it
+and it carries `[delivery group] #<primary> #<b> #<c>`. `auto-pr` writes a
+`Closes` line per member, and `project-status` moves and closes exactly the
+members that are both in that comment and in the PR body — any other
+number is ignored. The group runs on the highest `Exec` of its members: model
+first (`sonnet` < `opus` < `fable`), then effort. Groups do not run in the
+overnight lane, which stays one issue per PR.
+
+**The proposal** — one comment, replacing the plan:
+
+```
+[split proposal]
+Kind: <epic | several>
+Outcome: <one checkable sentence>          (epic only)
+Milestone: <name | none>
+
+### S1 — <title>                            (or `### S1 — #57` to reuse an issue)
+- Effort: E1 · Type: fix · Area: <area> · Group: <A | none> · After: <S2 | none>
+- Plan:
+  - Change: …
+  - Acceptance: …
+  - Out of scope: …
+  - Verify: `<command>` → <expected result>
+  - Exec: <model>/<effort>
+
+### S2 — <title>
+- Effort: E3 · Type: feat · Area: <area> · Group: none · After: none
+- Plan: none
+```
+
+E0/E1 pieces carry their plan inline (E0: guidance plus `Verify`; E1: the
+E1 template), ending in the `Exec` line. E2/E3 pieces carry `Plan: none`: they get their own `analyze`
+and their own approval. Piece ids (`S1`…) stay stable across revisions.
+
+**Approval — once.** The maintainer posts one dedicated `approved` (same
+rule as a plan), and may first ask to drop or move pieces; the agent then
+posts the revised proposal and the approval counts only when it is newer
+than the proposal's last edit. Then `bash .github/scripts/epic.sh split <N>`
+shows what will happen and `--apply` does it:
+
+- **an issue that has already started** (in progress, in review, or with a
+  state comment) must be listed as one of the pieces (`### Sk — #<N>`);
+  otherwise `--apply` refuses. Work already begun is never left out;
+- **epic:** the issue becomes the parent (`type/epic`, its `effort/*`
+  removed) and cannot also be a piece. If it has already started, a new
+  parent is created instead and the issue becomes one of its children;
+- **several:** the pieces are created and the original issue is closed as
+  *not planned* with `[split applied] …` (an issue already started stays
+  open as one of the pieces);
+- each piece gets `type/*`, the milestone, its sub-issue link and its
+  "blocked by" links, plus the body markers
+  `<!-- workflow:split #<orig> <Sk> -->` and `<!-- workflow:parent #<P> -->`;
+- E0/E1 pieces open as `status: ready` with `effort/E<n>` and their plan
+  posted in the `analyze` format. `start` accepts the split approval for
+  them (`epic.sh approval <N>` prints `approved …`): no second approval.
+  That holds only while the approved proposal is the one applied and the
+  piece's plan is the plan it approved; a revision that changes a piece's
+  plan under the same id leaves that piece needing its own `approved`.
+  E2/E3 pieces open as `status: backlog`;
+- each group's primary gets its `[delivery group]` comment.
+
+Re-running `--apply` creates nothing twice (the markers are the key), and
+the script creates **only** the pieces of the latest approved proposal: `gh
+api` is allowed, so the approval check lives in the script.
+
+**Epic lifecycle** (`epic.sh sync`, from `epic-status.yml` and
+`project-status.yml`):
+
+- the first child that starts → epic `status: in progress`;
+- the last child closed → `[epic] all children done — …` (children closed
+  as not planned are listed), epic closed as done;
+- a child reopened after that → the epic reopens, in progress. An epic
+  closed by hand stays closed: `sync` reopens only an epic whose current
+  close came right after its own latest `[epic] all children done` record,
+  with no reopen in between.
+
+The changelog is unchanged: one squash per PR, a grouped PR is one line, and
+`[decision log]` comments are harvested from every issue a PR closes. An
+epic may span releases; nothing waits for it.
+
+**Without `gh` (web/mobile).** The session needs only to create issues and
+comment (`issue_write`/`create_issue`, `add_issue_comment`). Without a
+sub-issue tool, a piece still carries the parent marker and `epic-status.yml`
+links it on `issues: opened`. If the server cannot create issues, the
+session stops and says so. Never fall back to unauthenticated calls.
 
 ## State comment convention
 
@@ -630,6 +826,9 @@ never by repeating `last step`.
   comment convention**); it never overrides labels, branch or PR.
 - An out-of-scope finding becomes a `[follow-up]` on the issue, never a
   fix in the same PR (see **Follow-up convention**).
+- Issues are created by the agent only as the pieces of an approved
+  `[split proposal]` (see **Macro triage**). An E3 piece never shares an
+  issue or a PR; a PR closes only the members of its delivery group.
 - When the adversarial review ran, the branch is pushed only through the
   push gate: loop closed, closure recorded, no active escalation, and
   `Verify` passed on the exact SHA being pushed (a review handed to the PR,

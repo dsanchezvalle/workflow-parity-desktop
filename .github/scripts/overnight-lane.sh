@@ -33,7 +33,8 @@
 #   LANE_VERIFY_TIMEOUT seconds per Verify command            (600)
 #   LANE_AGENT_CMD      agent command; the prompt is appended as the last
 #                       argument (default: Claude Code, print mode, with
-#                       .claude/lane-settings.json)
+#                       .claude/lane-settings.json). It gets the session's
+#                       profile in LANE_MODEL and LANE_EFFORT
 #   LANE_WORKTREES      worktree root                (~/.workflow-lane/<repo>)
 #   LANE_REPORT_ISSUE   issue that receives the night summary (none)
 #
@@ -43,6 +44,11 @@
 # records it and adversarial-review.sh posted. A `[lane approval]`, a
 # `[plan review]` or an `[adversarial review]` verdict counts only when its
 # id is in the ledger and it was never edited; a plain `approved` comment never counts in the lane.
+#
+# Model and effort: `analyze` sessions run on opus/medium, `start` sessions on
+# the approved plan's `Exec: <model>/<effort>` line (sonnet/medium when it is
+# missing or not valid here; fable only with `premium-model: fable` in
+# CLAUDE.md).
 #
 # The merge target is always `develop` (not configurable): never `main`.
 #
@@ -71,7 +77,7 @@ E_NONE=10; E_USAGE=2; E_TOOL=20; E_LOCK=23; E_NO=3
 
 die()  { printf 'overnight-lane: %s\n' "$2" >&2; exit "$1"; }
 note() { printf 'overnight-lane: %s\n' "$*" >&2; }
-usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "$E_USAGE"; }
+usage() { sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "$E_USAGE"; }
 
 MODE=""; ARG_ISSUE=""
 case "${1:-}" in
@@ -166,6 +172,25 @@ verify_cmds() {
     case "$l" in *manual:*) echo "manual:" ; continue ;; esac
     printf '%s\n' "$l" | sed -nE 's/^[^`]*`([^`]+)`.*/\1/p' | grep . || echo "manual:"
   done
+}
+
+# "<model> <effort>" for a `start` session: the latest plan's single valid
+# `Exec:` line, else the default for E0/E1.
+premium_on() {
+  grep -qiE '^[[:space:]]*[-*]?[[:space:]]*`?premium-model:[[:space:]]*fable`?[[:space:]]*$' CLAUDE.md 2>/dev/null
+}
+exec_profile() {
+  local v
+  v=$(plan_body | tr -d '\r' | tr '[:upper:]' '[:lower:]' \
+    | sed -nE 's/^[[:space:]]*([-*][[:space:]]+)?[*`]*exec[*`]*:[*`]*[[:space:]]*[*`]*([^[:space:]*`]*).*$/\2/p')
+  case "$v" in
+    sonnet/low|sonnet/medium|sonnet/high|opus/low|opus/medium|opus/high) ;;
+    fable/low|fable/medium|fable/high)
+      premium_on || { note "Exec '$v' ignored: premium-model is off"; v=sonnet/medium; } ;;
+    '') v=sonnet/medium ;;
+    *) note "Exec '$(printf '%s' "$v" | paste -sd ' ' -)' is not valid in the lane: using sonnet/medium"; v=sonnet/medium ;;
+  esac
+  printf '%s %s\n' "${v%/*}" "${v#*/}"
 }
 
 # Eligibility for one issue: sets ELIG to "ok" or "skip <reason>" (no
@@ -346,15 +371,15 @@ merge_checks() { # $1 issue
 
 # --- Agent -------------------------------------------------------------------
 
-agent_run() { # $1 issue, $2 worktree, $3 prompt; appends denials/cost to $WORK/agent$1
-  local n="$1" wt="$2" prompt="$3" out="$WORK/agent-out.$1.$ITER" rc
+agent_run() { # $1 issue, $2 worktree, $3 prompt, $4 "<model> <effort>"; appends denials/cost to $WORK/agent$1
+  local n="$1" wt="$2" prompt="$3" model="${4% *}" effort="${4#* }" out="$WORK/agent-out.$1.$ITER" rc
   local remaining=$(( DEADLINE - $(date +%s) ))
   [ "$remaining" -gt 60 ] || return 124
   if [ -n "${LANE_AGENT_CMD:-}" ]; then
-    ( cd "$wt" && WORKFLOW_LANE=overnight bash -c "$LANE_AGENT_CMD \"\$1\"" _ "$prompt" ) > "$out" 2>&1 &
+    ( cd "$wt" && WORKFLOW_LANE=overnight LANE_MODEL="$model" LANE_EFFORT="$effort" bash -c "$LANE_AGENT_CMD \"\$1\"" _ "$prompt" ) > "$out" 2>&1 &
   else
     command -v claude >/dev/null 2>&1 || { echo "agent: claude CLI not found (set LANE_AGENT_CMD)" >> "$WORK/agent$n"; return 127; }
-    ( cd "$wt" && WORKFLOW_LANE=overnight claude -p --settings .claude/lane-settings.json \
+    ( cd "$wt" && WORKFLOW_LANE=overnight claude -p --model "$model" --effort "$effort" --settings .claude/lane-settings.json \
         --output-format json --max-turns "$MAX_TURNS" "$prompt" ) > "$out" 2>&1 &
   fi
   local pid=$! wd
@@ -365,7 +390,7 @@ agent_run() { # $1 issue, $2 worktree, $3 prompt; appends denials/cost to $WORK/
   kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
   [ -f "$out.timeout" ] && rc=124
   {
-    echo "session $ITER: exit $rc$( [ "$rc" = 124 ] && echo ' (timed out)')"
+    echo "session $ITER ($model/$effort): exit $rc$( [ "$rc" = 124 ] && echo ' (timed out)')"
     jq -r '(if .total_cost_usd then "  cost: $\(.total_cost_usd)" else empty end),
            (.permission_denials[]? | "  denied: \(.tool_name) \(.tool_input.command // (.tool_input | tostring))")' \
       "$out" 2>/dev/null || true
@@ -414,7 +439,7 @@ process_issue() { # $1 issue
     pid=$(plan_id)
     if [ -z "$pid" ]; then
       ITER=$((ITER + 1)); [ "$ITER" -le "$MAX_ITER" ] || { OUTCOME=stopped; REASON="session cap ($MAX_ITER)"; return; }
-      agent_run "$n" "$wt" "/analyze #$n $PREAMBLE" || true
+      agent_run "$n" "$wt" "/analyze #$n $PREAMBLE" "opus medium" || true
       continue
     fi
 
@@ -428,7 +453,7 @@ process_issue() { # $1 issue
         # The latest plan was already rejected: the agent revises it.
         [ "$plan_n" -lt "$PLAN_ROUNDS" ] || { OUTCOME=stopped; REASON="plan not approved after $plan_n review rounds"; return; }
         ITER=$((ITER + 1)); [ "$ITER" -le "$MAX_ITER" ] || { OUTCOME=stopped; REASON="session cap ($MAX_ITER)"; return; }
-        agent_run "$n" "$wt" "/analyze #$n $PREAMBLE The latest plan review requested changes: post a revised plan that resolves each Bloqueante." || true
+        agent_run "$n" "$wt" "/analyze #$n $PREAMBLE The latest plan review requested changes: post a revised plan that resolves each Bloqueante." "opus medium" || true
         continue
       fi
       rnd=$((plan_n + 1))
@@ -476,7 +501,7 @@ process_issue() { # $1 issue
     if [ "$ITER" -gt "$MAX_ITER" ]; then
       OUTCOME=open; REASON="session cap ($MAX_ITER)${last_pr:+; PR #$last_pr left open}: $(paste -sd ';' "$WORK/why")"; return
     fi
-    agent_run "$n" "$wt" "/start #$n $PREAMBLE${last_pr:+ PR #$last_pr exists; not mergeable yet: $(paste -sd ';' "$WORK/why")}" || true
+    agent_run "$n" "$wt" "/start #$n $PREAMBLE${last_pr:+ PR #$last_pr exists; not mergeable yet: $(paste -sd ';' "$WORK/why")}" "$(exec_profile)" || true
   done
   OUTCOME=stopped; REASON="loop bound reached"
 }

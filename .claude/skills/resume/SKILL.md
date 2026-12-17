@@ -108,6 +108,16 @@ From the surfaces, **first matching row wins** (the state comment only adds
 detail — a `phase: blocked` note is reported when no row below shows later
 progress):
 
+Before the table (AGENTS.md → *Macro triage*): an issue labelled
+`type/epic` is never resumed — report its sub-issues (open / closed, and
+which one is in flight) and resume that one instead. A member of a
+`[delivery group]` other than the primary is resumed through its primary
+(`[grouped] delivered with #N`). A `[split proposal]` with no `[split
+applied]` after it: with a dedicated approval newer than the proposal,
+the next step is `epic.sh split <N> --apply`; otherwise the human approves
+or asks for changes. An E0/E1 piece of an applied split counts as approved
+when `epic.sh approval <N>` says so (row 14).
+
 | # | Surfaces | Next step |
 |---|---|---|
 | 1 | PR merged | Issue closed: nothing — done (report the merge). Issue still open (e.g. reopened): report the mismatch; the human decides whether to close it or keep it open. |

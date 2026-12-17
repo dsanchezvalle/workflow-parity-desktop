@@ -23,6 +23,11 @@ Issue → `analyze` → human-approved plan → `start` → `code-review (plan)`
 implement → `code-review (code)` → `verify-sync` → push → PR → merge to
 `develop` → release PR to `main`.
 
+When a request holds several deliverables, `analyze` proposes a split
+first — several issues, or an epic (parent + sub-issues) — approved once;
+small pieces of one area may share a PR, E3 pieces never do (AGENTS.md →
+*Macro triage*).
+
 Branching:
 
 - `main` — production. Protected. Only release PRs from `develop` land here.
@@ -66,6 +71,9 @@ carries `disable-model-invocation: true`, so the model never auto-triggers it.
 | [changelog-reporter](.claude/skills/changelog-reporter/SKILL.md) | Append a date-based changelog entry on merge to develop. |
 | [verify-sync](.claude/skills/verify-sync/SKILL.md)          | Verify CLAUDE.md / AGENTS.md ↔ workflows are in sync.    |
 
+`start` writes code through the [implementer](.claude/agents/implementer.md)
+subagent.
+
 ## Project conventions
 
 - **Lint:** `npm run lint`
@@ -93,12 +101,24 @@ Hot paths (read these before changing them): src
 Every E1–E3 plan ends with a **completion contract** — `Acceptance`,
 `Out of scope`, `Verify` — that defines "done" before coding (see `analyze`).
 
+Every plan also ends with `Exec: <model>/<effort>`, the profile that writes
+the code (`sonnet/medium` or `sonnet/high`). Edit it before approving if you
+want another. Table and rules: [AGENTS.md](AGENTS.md) → *Model and effort per
+phase*.
+
+Fable is never used unless you switch it on here: set the line below to
+`fable` and `analyze` may plan with it and propose it for E3 and
+business-logic work. Set it back to `off` when done:
+
+premium-model: off
+
 ## Adversarial review (opt-in)
 
 `start` can run a bounded adversarial review before the push (E2, E3 and
 keyword-boosted E1): an independent reviewer judges the whole diff, each
 verdict is recorded on the issue, and the maintainer is asked only for a
-stop category. Off by default. To opt in, set the value on the line
+stop category. An E3 plan also gets one non-blocking second opinion before
+you approve it. Off by default. To opt in, set the value on the line
 below to `codex`. The reviewer CLI, installed and logged in where `start`
 runs, is the first choice; without it `start` asks the reviewer on the PR
 (`@codex review`), and with neither it goes on and records that no review

@@ -17,6 +17,9 @@ permissions:
 
 jobs:
   label:
+    # An issue opened with a status label already has its state (a split
+    # piece whose plan was approved in the split opens as `status: ready`).
+    if: ${{ !contains(join(github.event.issue.labels.*.name, ','), 'status:') }}
     runs-on: ubuntu-latest
     steps:
       - name: Apply status label

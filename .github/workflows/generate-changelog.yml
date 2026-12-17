@@ -71,9 +71,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Range: from LAST through HEAD. If no LAST, full history.
+          # Range: from the START of the LAST day through HEAD. If no LAST,
+          # full history. A bare `--since=YYYY-MM-DD` means that date at the
+          # current time of day, which skipped commits merged later on the
+          # newest heading's day (#178). Bullets are grouped by committer
+          # local date (%cs), so start at 00:00 in the earliest time zone
+          # (+14:00). Commits read again are deduplicated by the writer.
           if [ -n "$LAST" ]; then
-            RANGE_ARGS=("--since=$LAST")
+            RANGE_ARGS=("--since=${LAST} 00:00:00 +1400")
           else
             RANGE_ARGS=()
           fi
@@ -97,6 +102,20 @@ jobs:
             | grep -Ev '\[skip ci\]' \
             | grep -Ev '\|chore\(changelog\): update' \
             | grep -E '\|(feat|fix|docs|refactor|chore|test|perf|build|ci|style|revert)(\([^)]+\))?!?: ' || true)
+
+          # The cut-off day is read again from 00:00 (see above), so drop
+          # commits whose bullet is already under their date: a run with
+          # nothing new then reports no changes and writes nothing.
+          if [ -n "$COMMITS" ] && [ -s CHANGELOG.md ]; then  # -s: awk NR==FNR needs a non-empty first file
+            COMMITS=$(printf '%s\n' "$COMMITS" | awk '
+              NR == FNR {
+                if ($0 ~ /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) d = $2
+                else if (substr($0, 1, 2) == "- ") seen[d "|" substr($0, 3)] = 1
+                next
+              }
+              !seen[$0]
+            ' CHANGELOG.md - || true)
+          fi
 
           if [ -z "$COMMITS" ]; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"

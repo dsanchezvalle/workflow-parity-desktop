@@ -1,6 +1,7 @@
 # CORE: agnostic
 # Opens a PR automatically when a feature/fix/etc. branch is pushed.
-# Extracts the issue number from the branch name (e.g. feat/123-add-foo -> #123).
+# Extracts the issue number from the branch name (e.g. feat/123-add-foo -> #123)
+# and closes it, plus the members of its delivery group, if any.
 name: Auto PR
 
 on:
@@ -44,6 +45,7 @@ jobs:
           BRANCH: ${{ steps.meta.outputs.branch }}
           TYPE: ${{ steps.meta.outputs.type }}
           ISSUE: ${{ steps.meta.outputs.issue }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if gh pr view "$BRANCH" --json number >/dev/null 2>&1; then
@@ -55,6 +57,7 @@ jobs:
           # actions/checkout@v4 with fetch-depth: 0 fetches all branches in the
           # common case, but be defensive in case the runner state diverges.
           git fetch origin develop:refs/remotes/origin/develop 2>/dev/null || true
+          git fetch origin "$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH" 2>/dev/null || true
 
           # Pre-compute the first commit subject and the commit count of
           # this branch (since it diverged from develop). These two values
@@ -135,7 +138,21 @@ jobs:
 
           BODY="Automated PR for branch \`$BRANCH\`."
           if [ -n "$ISSUE" ]; then
-            BODY="$BODY"$'\n\n'"Closes #$ISSUE."
+            # A delivery group (AGENTS.md → Macro triage) closes every
+            # member: the branch issue first, then the members listed in its
+            # latest `[delivery group]` comment. The script is taken from the
+            # default branch, never from the pushed branch: this job holds a
+            # write token. Any failure falls back to the branch issue alone.
+            MEMBERS="$ISSUE"
+            if git show "origin/$DEFAULT_BRANCH:.github/scripts/epic.sh" > "$RUNNER_TEMP/epic.sh" 2>/dev/null; then
+              MEMBERS="$(bash "$RUNNER_TEMP/epic.sh" group "$ISSUE" 2>/dev/null)" || MEMBERS="$ISSUE"
+            fi
+            [ -n "$MEMBERS" ] || MEMBERS="$ISSUE"
+            CLOSES=""
+            for N in $MEMBERS; do
+              CLOSES="$CLOSES"$'\n'"Closes #$N."
+            done
+            BODY="$BODY"$'\n'"$CLOSES"
           fi
           # Leave a placeholder section for the `start` skill's verification
           # summary. Without it the start contract (1–3 line verification

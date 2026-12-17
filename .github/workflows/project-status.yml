@@ -1,5 +1,6 @@
 # CORE: agnostic
-# Single owner of issue lifecycle.
+# Single owner of issue lifecycle. A PR moves its branch issue and, for a
+# delivery group, every member its body closes (AGENTS.md → Macro triage).
 #
 # Default mode (always on): label-driven —
 #   `status: in progress` → `status: in review` (PR open) → `status: done` (PR merged + issue closed).
@@ -38,10 +39,14 @@ jobs:
       || (github.event_name == 'pull_request' && github.event.action != 'closed')
     runs-on: ubuntu-latest
     steps:
-      # Needed so the board step can execute .github/scripts/project-status-set.sh.
+      # Needed so the board step can execute .github/scripts/project-status-set.sh
+      # and epic.sh. Pinned to the default branch: a PR must not change the
+      # scripts this job runs with `issues: write`.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
-      - name: Resolve PR and issue
+      - name: Resolve PR and issues
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -58,18 +63,29 @@ jobs:
           REST="${BRANCH#*/}"
           ISSUE="${REST%%-*}"
           if ! [[ "$ISSUE" =~ ^[0-9]+$ ]]; then ISSUE=""; fi
+          # The branch issue plus the delivery-group members the PR body
+          # closes (AGENTS.md → Macro triage). Falls back to the branch issue.
+          ISSUES="$ISSUE"
+          if [ -n "$ISSUE" ] && [ -n "$PR" ]; then
+            gh pr view "$PR" --repo "$REPO" --json body --jq .body > "$RUNNER_TEMP/pr-body" 2>/dev/null || : > "$RUNNER_TEMP/pr-body"
+            ISSUES="$(bash .github/scripts/epic.sh pr-issues "$BRANCH" "$RUNNER_TEMP/pr-body" | tr '\n' ' ')" || ISSUES="$ISSUE"
+          fi
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
           echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
+          echo "issues=${ISSUES:-$ISSUE}" >> "$GITHUB_OUTPUT"
 
       - name: Update labels (in review)
         if: steps.resolve.outputs.issue != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUES: ${{ steps.resolve.outputs.issues }}
         run: |
           set -euo pipefail
-          gh issue edit "${{ steps.resolve.outputs.issue }}" \
-            --add-label "status: in review" \
-            --remove-label "status: in progress"
+          for N in $ISSUES; do
+            gh issue edit "$N" \
+              --add-label "status: in review" \
+              --remove-label "status: in progress"
+          done
 
       - name: Update Project v2 board (opt-in)
         if: steps.resolve.outputs.issue != '' && vars.PROJECT_NUMBER != ''
@@ -82,41 +98,79 @@ jobs:
           GH_TOKEN: ${{ secrets.PROJECTS_TOKEN || secrets.GITHUB_TOKEN }}
           OWNER:   ${{ github.repository_owner }}
           NUMBER:  ${{ vars.PROJECT_NUMBER }}
-          ISSUE:   ${{ steps.resolve.outputs.issue }}
+          ISSUES:  ${{ steps.resolve.outputs.issues }}
           REPO:    ${{ github.repository }}
           STATUS:  "In Review"
         run: |
           set -euo pipefail
-          bash .github/scripts/project-status-set.sh
+          for N in $ISSUES; do
+            ISSUE="$N" bash .github/scripts/project-status-set.sh
+          done
+
+      - name: Sync epics (macro triage)
+        if: steps.resolve.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUES: ${{ steps.resolve.outputs.issues }}
+          PROJECT_NUMBER: ${{ vars.PROJECT_NUMBER }}
+          PROJECTS_TOKEN: ${{ secrets.PROJECTS_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Labels written here with GITHUB_TOKEN raise no events, so the
+          # parent of each child is synced in this run (no-op without one).
+          for N in $ISSUES; do
+            bash .github/scripts/epic.sh sync "$N" || echo "::warning::epic sync for #$N failed"
+          done
 
   on-pr-merged:
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
-      # Needed so the board step can execute .github/scripts/project-status-set.sh.
+      # Needed so the board step can execute .github/scripts/project-status-set.sh
+      # and epic.sh. Pinned to the default branch: a PR must not change the
+      # scripts this job runs with `issues: write`.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
-      - name: Resolve issue
+      - name: Resolve issues
         id: resolve
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
           REST="${BRANCH#*/}"
           ISSUE="${REST%%-*}"
           if ! [[ "$ISSUE" =~ ^[0-9]+$ ]]; then ISSUE=""; fi
+          ISSUES="$ISSUE"
+          if [ -n "$ISSUE" ]; then
+            printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body"
+            ISSUES="$(bash .github/scripts/epic.sh pr-issues "$BRANCH" "$RUNNER_TEMP/pr-body" | tr '\n' ' ')" || ISSUES="$ISSUE"
+          fi
           echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
+          echo "issues=${ISSUES:-$ISSUE}" >> "$GITHUB_OUTPUT"
 
       - name: Close and label Done
         if: steps.resolve.outputs.issue != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUES: ${{ steps.resolve.outputs.issues }}
         run: |
           set -euo pipefail
-          gh issue close "${{ steps.resolve.outputs.issue }}" --reason completed
-          gh issue edit "${{ steps.resolve.outputs.issue }}" \
-            --add-label "status: done" \
-            --remove-label "status: in review"
+          for N in $ISSUES; do
+            # A closing keyword may have closed it already: only the label
+            # and the board still need to follow.
+            if [ "$(gh issue view "$N" --json state --jq .state)" = "OPEN" ]; then
+              gh issue close "$N" --reason completed
+            fi
+            gh issue edit "$N" \
+              --add-label "status: done" \
+              --remove-label "status: in review"
+          done
 
       - name: Update Project v2 board (opt-in)
         if: steps.resolve.outputs.issue != '' && vars.PROJECT_NUMBER != ''
@@ -126,9 +180,29 @@ jobs:
           GH_TOKEN: ${{ secrets.PROJECTS_TOKEN || secrets.GITHUB_TOKEN }}
           OWNER:   ${{ github.repository_owner }}
           NUMBER:  ${{ vars.PROJECT_NUMBER }}
-          ISSUE:   ${{ steps.resolve.outputs.issue }}
+          ISSUES:  ${{ steps.resolve.outputs.issues }}
           REPO:    ${{ github.repository }}
           STATUS:  "Done"
         run: |
           set -euo pipefail
-          bash .github/scripts/project-status-set.sh
+          for N in $ISSUES; do
+            ISSUE="$N" bash .github/scripts/project-status-set.sh
+          done
+
+      - name: Sync epics (macro triage)
+        if: steps.resolve.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUES: ${{ steps.resolve.outputs.issues }}
+          PROJECT_NUMBER: ${{ vars.PROJECT_NUMBER }}
+          PROJECTS_TOKEN: ${{ secrets.PROJECTS_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Closes made here with GITHUB_TOKEN raise no `issues: closed`
+          # event, so epic-status.yml never sees them: close the parent
+          # epic here when this was its last open child.
+          for N in $ISSUES; do
+            bash .github/scripts/epic.sh sync "$N" || echo "::warning::epic sync for #$N failed"
+          done

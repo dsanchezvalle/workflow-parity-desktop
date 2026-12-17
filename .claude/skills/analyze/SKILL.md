@@ -1,6 +1,7 @@
 ---
 name: analyze
 description: Triage a GitHub issue, classify it E0–E3, and post a sized plan as a comment. Works in both desktop (gh CLI) and web/mobile (GitHub MCP) sessions via capability detection. Use when the user says "analyze #N", "triage this issue", or pastes an issue URL and asks how to approach it.
+effort: medium
 ---
 
 # analyze
@@ -22,6 +23,36 @@ write code.
 
 - Issue number or URL (required).
 - Repo context: `CLAUDE.md`, `AGENTS.md`, recent commits if relevant.
+
+## Macro check (before sizing)
+
+Ask first whether the issue is one piece of work. Read AGENTS.md →
+*Macro triage* for the signals (several asks, mixed risk, an open epic that
+fits, growth, an explicit "split #N") and the decision rules. List open
+epics only when the issue could belong to one:
+
+```bash
+gh api "repos/{owner}/{repo}/issues?labels=type/epic&state=open&per_page=100" --paginate \
+  --jq '.[] | select(.pull_request | not) | "#\(.number) \(.title)"'
+```
+
+- **No signal, or the rules say one issue** → go on below. Nothing else
+  changes: a lone E0 gets the same comment and labels as always.
+- **Several issues or an epic** → post a `[split proposal]` (format in
+  AGENTS.md → *Macro triage*) **instead of** the plan, apply
+  `status: ready` and no `effort/*` label, and stop. In it, size every
+  piece with the table below; E0/E1 pieces carry their plan inline, E2/E3
+  pieces say `Plan: none`. Check the proposal before posting it:
+  `bash .github/scripts/epic.sh split <N>` must report only the missing
+  approval.
+- **An open epic fits** → say so in **Open questions** (or as a reused
+  `### Sk — #N` piece in a proposal): it is a suggestion for the human.
+
+After the human's dedicated `approved` (newer than the proposal's last
+edit), run `bash .github/scripts/epic.sh split <N> --apply` and report the
+`[split applied]` line. A request to drop or move pieces gets a revised
+proposal (same piece ids), never an apply. Each E2/E3 piece then gets its
+own `analyze`; E0/E1 pieces are ready for `start`.
 
 ## Output (one issue comment)
 
@@ -92,6 +123,38 @@ This is a **booster**, not a hard trigger — it pairs with the existing
 "when unsure between two levels, pick the higher one" rule. It catches
 issues where the diff is small but the context is risky.
 
+## Model and effort
+
+Planning runs on `opus`/`medium` (AGENTS.md → *Model and effort per phase*).
+This skill sets the effort; the model is the session's, so recommend opening
+the analysis session on Opus when it runs on another model.
+
+**Raise it** when the level is E2/E3 or the change touches business logic at
+any level: have the `Plan` subagent draft the plan with `model: opus` and
+`effort: high`. Give it the issue, the decisions in the thread, the files you
+already read, the template and *Completion contract* below, and tell it to
+read `CLAUDE.md` and `AGENTS.md`. Check its draft against the code, then post
+it yourself. If the subagent cannot run, plan here.
+
+With `premium-model: fable` in `CLAUDE.md`, E3 and business-logic planning
+may use `fable` instead of `opus`. With `off`, or no such line, never use it
+or propose it.
+
+### `Exec` line
+
+Every plan, E0 included, ends with one line: the model and effort that will
+write the code.
+
+| Change | `Exec` |
+| --- | --- |
+| E0, E1 | `sonnet/medium` |
+| E2, E3, or business logic at any level | `sonnet/high` |
+| E3 or business logic, only with `premium-model: fable` | may be `fable/medium` or `fable/high` |
+
+Never write `xhigh` or `max`. The maintainer may edit the line before
+approving. The cheaper the executor, the more the plan must say: exact files,
+names and expected behaviour, with no decision left to the implementer.
+
 ## How to read the issue
 
 - Title and body first.
@@ -126,6 +189,7 @@ review and the merge check all judge against the same list.
 **Guidance**
 <one paragraph>
 - Verify: `<command>` → <expected result>
+- Exec: sonnet/medium
 ```
 
 ### E1
@@ -137,6 +201,7 @@ review and the merge check all judge against the same list.
 - Acceptance: <2–5 verifiable outcomes>
 - Out of scope: <what this issue will not change, or "none">
 - Verify: `<command>` → <expected result>
+- Exec: <model>/<effort>
 ```
 
 ### E2
@@ -151,6 +216,7 @@ review and the merge check all judge against the same list.
 - Acceptance: <2–5 verifiable outcomes>
 - Out of scope: <what this issue will not change, or "none">
 - Verify: `<command>` → <expected result> (one line per command)
+- Exec: <model>/<effort>
 ```
 
 ### E3
@@ -168,6 +234,7 @@ review and the merge check all judge against the same list.
 - Acceptance: <2–5 verifiable outcomes>
 - Out of scope: <what this issue will not change, or "none">
 - Verify: `<command>` → <expected result> (one line per command)
+- Exec: <model>/<effort>
 ```
 
 ## Decisions to log
@@ -186,6 +253,26 @@ Only name them here. `start` publishes the ones that held, at delivery, as
 a big or structural E2/E3 decision you may suggest a long-form record as
 well: append `(record)` to that item. Neither is ever required.
 
+## Second opinion on an E3 plan
+
+Only for E3, and only when `CLAUDE.md` says `adversarial-reviewer: codex`.
+After posting the plan and its labels, run **one** round:
+
+```bash
+bash .github/scripts/adversarial-review.sh <issue> --plan-round 1
+```
+
+It never blocks and is never an approval. Exit `0` / `10` posts
+`[plan review r1] <verdict>` on the issue. On any other exit, tell the human
+`second opinion not run: <cause>` and finish.
+
+Judge each finding with the repo in hand. While the plan has no approval,
+edit your own plan comment in place with what you accept
+(`gh api -X PATCH "repos/{owner}/{repo}/issues/comments/<plan-id>"`) and add
+`- Second opinion: accepted <IDs>; declined <IDs> — <why>` before
+`Acceptance`. Once approved, do not touch it: report the findings instead.
+Never run a second round.
+
 ## Re-run policy
 
 Before doing any work, **check whether this issue already has an
@@ -196,6 +283,10 @@ analyze artifact**:
   `**Effort**:` line as a top-level marker).
 - An `effort/E0`–`effort/E3` label.
 - A `status: ready` label.
+
+A `[split proposal]` is not an analyze artifact for this rule: revising one
+(or splitting an issue that grew, signal E) posts a new proposal; the
+earlier comments stay.
 
 If **any** of those exists, refuse loud — do **not** re-run silently
 just because the user asked again in the same session. Silent re-run
@@ -254,6 +345,8 @@ When the prompt says *Overnight lane run* (issue labelled
 - The lane needs an executable `Verify` (commands, never `manual:`) and an
   E0/E1 effort. If the issue cannot meet that, post the honest plan anyway
   (the runner skips it) — never shrink a plan to fit the lane.
+- The runner opens the session on the planning profile, and reviews the plan
+  itself: skip *Second opinion on an E3 plan*.
 - A question you would ask the human becomes
   `[lane] needs the maintainer: <question>` on the issue, and you end.
 - **Revision.** When the prompt says the latest plan review requested
@@ -264,7 +357,8 @@ When the prompt says *Overnight lane run* (issue labelled
 
 ## Hard rules
 
-- No branches. No code edits. No PRs. Only an issue comment + label.
+- No branches. No code edits. No PRs. Only an issue comment + label —
+  and, after an approved split, the pieces `epic.sh split --apply` creates.
 - If the issue is unclear, ask in **Open questions** — do not invent the spec.
 - If the change touches anything in ``, the level is E3 — even
   if the diff would be small.
@@ -304,11 +398,26 @@ when you are in a web/mobile session without an authenticated `gh`. The
   already read, compute new set = current − {`status: backlog`} +
   {`status: ready`, `effort/E<n>`}, and write it back with `update_issue`
   (prefer dedicated add/remove-label tools if the server exposes them).
+- **Macro check:** list open epics with `list_issues` (label `type/epic`,
+  state open, capped page size, paginate). Post a `[split proposal]` with
+  `add_issue_comment`. After the approval, do what `epic.sh split --apply`
+  does, by hand and in its order: parent label, then each missing piece
+  with the issue-create tool (`issue_write` / `create_issue`) — same title,
+  labels, milestone and body markers, then the inline plan as a comment —
+  then the sub-issue link (`sub_issue_write` / `add_sub_issue`) when the
+  server has it, the `[delivery group]` comments and the `[split applied]`
+  line. Before creating a piece, search the repo's issues for its
+  `<!-- workflow:split #<orig> <Sk> -->` marker and reuse what exists.
+  Without a sub-issue tool, skip the link: `epic-status.yml` links each
+  piece from its parent marker. Without an issue-create tool, stop and say
+  so — never create pieces any other way.
 - **Board sync is server-side — never from the session.** Do not invoke
   the sidecar and do not call `gh project`. Applying `status: ready` is the
   whole job: `project-status-labeled.yml` moves the card to Ready, reading
   the number from `.github/project.env`. If the board doesn't move, check
   that workflow's run log — it fails loud there.
+- **Second opinion on an E3 plan** — the reviewer CLI does not exist here:
+  skip it and say `second opinion not run: no reviewer CLI in this session`.
 - **Re-run cleanup** (when an analyze artifact already exists): delete the
   previous comment via the MCP delete-comment tool (or the GitHub UI); swap
   labels back to `status: backlog` with the same read-modify-write. The
