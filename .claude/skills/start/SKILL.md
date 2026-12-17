@@ -39,8 +39,20 @@ The orchestrator. Runs other skills in sequence, never skips a step.
   as "Plan approved. Moving to In Progress.") never counts, and neither
   does a workflow record (`[decision]`, `[review response …]`, the state
   comment…): agent comments can carry the maintainer's identity. If no
-  dedicated approval exists, stop and ask the human to post one. The one
-  exception is the opt-in overnight lane (*Overnight lane mode* below).
+  dedicated approval exists, stop and ask the human to post one. The
+  exceptions are the opt-in overnight lane (*Overnight lane mode* below)
+  and an E0/E1 piece of an approved split, whose plan the human approved
+  with the split: `bash .github/scripts/epic.sh approval <issue>` prints
+  `approved <proposal> <approval>` (anything else, `none: …`, means it
+  needs its own `approved`).
+- The issue is not an epic. An issue labelled `type/epic` is never started:
+  refuse and point at its open sub-issues.
+- **Delivery group.** `bash .github/scripts/epic.sh group <issue>` prints
+  the issue and the members of its `[delivery group]`. With more than one
+  line, this run delivers the whole group (*Delivery groups* below); every
+  member must pass the approval and effort checks above. Started on a
+  member that is not the primary (the first line of its primary's group),
+  refuse and name the primary.
 - An E1–E3 plan carries the completion contract (`Acceptance` / `Out of
   scope` / `Verify`; see `analyze`). An E2 or E3 plan without it is
   refused here — the adversarial review and the push gate judge against
@@ -92,13 +104,21 @@ If any precondition fails, **stop** and tell the human exactly which one.
      error before any implementation work happens.
 3. **Plan review** — invoke `code-review` in `plan` mode against the
    approved plan. If `REQUEST CHANGES`, post the review on the issue, stop.
-4. **Implement** — write code in logical commits. Each commit:
+4. **Implement** — delegated to the `implementer` subagent with the plan's
+   `Exec` profile (*Implementation and escalation* below). Commits are
+   logical, and each one:
    - is Conventional (`<type>(<scope>): <subject>`),
    - keeps the tree green (lint + typecheck pass),
    - is small enough to review on its own,
-   - stays inside the plan's scope: anything found outside it is posted as
-     a `[follow-up]` comment on the issue, not committed (AGENTS.md →
-     *Follow-up convention*).
+   - stays inside the plan's scope: anything the subagent reports outside
+     it is posted as a `[follow-up]` comment on the issue, not committed
+     (AGENTS.md → *Follow-up convention*).
+
+   Before proposing scope the human could accept (*Scope added*), check
+   AGENTS.md → *Macro triage*, signal D: an addition in another area, or one
+   that would raise the effort level, is recommended as a split instead —
+   `[follow-up] split: <what> — <why>` — while this issue keeps its
+   approved plan. The human still decides.
 
    If the plan marks a decision with `(record)`, write its long-form record
    from [decision-record.md](decision-record.md) in this branch and link it
@@ -131,6 +151,51 @@ If any precondition fails, **stop** and tell the human exactly which one.
    (see *Adversarial review*). The `auto-pr.yml` workflow opens the PR.
    When step 5b handed off to the PR, continue it there once the PR exists
    (*Layers* → layer 2).
+
+## Implementation and escalation
+
+Planning, reviews, GitHub and the push stay in this session. The code is
+written by the `implementer` subagent (`.claude/agents/implementer.md`), on
+the profile the approved plan names.
+
+**Profile.** Read the plan's `Exec: <model>/<effort>` line. Models: `sonnet`,
+`opus`, and `fable` only when `CLAUDE.md` says `premium-model: fable`.
+Efforts: `low`, `medium`, `high`; `xhigh` / `max` only because the maintainer
+wrote them. If the line is missing, repeated or invalid, names `fable` with
+the switch off, or the plan was edited after its approval, use the default:
+`sonnet/medium` for E0/E1, `sonnet/high` for E2/E3. Say which one you use
+and why.
+
+**Launch.** Call the subagent with `subagent_type: implementer`, `model` and
+`effort` from the profile, and a prompt with the full plan, the accepted
+`[decision]`s, the plan-review notes, the branch, and any long-form record
+to write. It sees none of this conversation. When it returns, check the
+commits against its report (`git log`, `git diff origin/develop...HEAD`)
+before going on; its report is not evidence for `Verify`.
+
+**Later fixes.** Accepted review findings and Verify or CI failures go to the
+subagent too, with the finding or the failing output. Make a one-line fix
+yourself when explaining it would take longer.
+
+**Escalation.** When Verify or CI has failed twice on the current profile,
+the next fix goes **one** step up, with the count back at zero:
+
+`sonnet/medium` → `sonnet/high` → `opus/high`
+
+A profile outside the ladder joins it at the next step above (`sonnet/low` →
+`sonnet/medium`; `opus/low`, `opus/medium` → `opus/high`). Never go past
+`opus/high`, and never escalate to `fable`. Two failures at `opus/high`, or
+on a profile above it, are a stop: state comment with `phase: blocked`, the
+failing output in `blockers`, and ask the human. Failures that are not the
+code's (network, missing toolchain, a flaky job that passes on re-run) do
+not count.
+
+Keep the profile in the state comment's `last step`, with the failures on it:
+`4 — Implement (sonnet/high, 1 failed)`. A later session continues from
+there.
+
+If the subagent cannot be launched, implement in this session and say so.
+Never stop for that.
 
 ## Post-push
 
@@ -169,7 +234,8 @@ If any precondition fails, **stop** and tell the human exactly which one.
   same summary text instead of editing the placeholder. When step 5b ended
   with no review (`reviewer: not run: …`), add the line
   `Adversarial review not run: <cause>.` to that summary.
-- Watch CI; if a check fails, fix it before tagging a reviewer.
+- Watch CI; if a check fails, fix it before tagging a reviewer (twice on the
+  same profile → *Implementation and escalation*).
 - **Decision breadcrumbs.** If during the implementation you pivoted
   technically, dropped or added scope versus the approved plan, or
   acted on a `code-review` `REQUEST CHANGES` iteration, post a
@@ -215,6 +281,29 @@ If any precondition fails, **stop** and tell the human exactly which one.
   forbids it — and address it in a new commit before merging, leaving a
   `[decision]` breadcrumb if it changes the trajectory. Reviewer-agnostic and
   cheap: two read calls. See AGENTS.md → Pre-merge freshness.
+
+## Delivery groups
+
+A group is up to 3 E0/E1 issues of one area that ship in one PR (AGENTS.md →
+*Macro triage*). The primary drives the run; the members follow it:
+
+- **Step 1** — every member goes to `status: in progress` (and the board,
+  when configured). The state comment lives on the primary only; each other
+  member gets `[grouped] delivered with #<primary>` once.
+- **Step 2** — the branch is named after the primary.
+- **Step 4** — the group runs on the highest `Exec` of its members: model
+  first (`sonnet` < `opus` < `fable`), then effort.
+- **Steps 3 and 5** — `code-review` judges the change against every
+  member's plan; `Verify` runs every member's commands and the evidence is
+  kept per member.
+- **Commits** — one or more per member, so a member can be reverted on its
+  own.
+- **Step 8** — `auto-pr.yml` writes a `Closes` line per member;
+  `project-status.yml` moves and closes exactly those members. Check after
+  the push that every member shows `status: in review`.
+- **Post-push** — the verification summary lists each member. A member
+  dropped on the way is removed from the PR body (`Closes`), keeps its own
+  issue and gets a `[decision]` saying why.
 
 ## Adversarial review (step 5b)
 
@@ -752,6 +841,11 @@ is watching. Everything above applies, with these changes:
   The lane profile denies the script and every `gh api` write.
 - **State comment.** Post a new state comment at each boundary instead of
   editing the current one (readers take the most recently created).
+- **Profile.** The runner opens the session on the plan's `Exec` profile
+  (`sonnet/medium` when absent or not valid in the lane, where `xhigh` and
+  `max` never are). Launch the `implementer` subagent with that same
+  profile, or with the one in the latest state comment when an earlier
+  session already escalated, and escalate as usual.
 - **Step 5b runs for every effort** — `--check` answers `run lane …` when
   the repo opted in. The runner merges only on a reviewer `APPROVE` on the
   PR head, so a skipped review leaves the PR open.
@@ -805,7 +899,15 @@ still owns version control; only the GitHub API mechanics differ. The
   session — `project-status-labeled.yml` moves the card from the label
   event, reading the number from `.github/project.env`.
 - **Steps 2, 4, 6, 7, 8** — git-native (branch, commit, sync check,
-  rebase, push), unchanged.
+  rebase, push), unchanged. The `implementer` subagent works the same here.
+- **Split approval, epics, delivery groups** — when `epic.sh` cannot run,
+  apply its rules by reading the comments: the split approval is the latest
+  `[split proposal]` on the issue named in the piece's
+  `<!-- workflow:split #<orig> <Sk> -->` marker, followed by a dedicated
+  maintainer `approved` newer than its last edit, where `<Sk>` is an E0/E1
+  piece with its plan inline; the group is the latest maintainer
+  `[delivery group]` comment on the primary (first number = the primary, at
+  most 3). Refuse an issue labelled `type/epic`.
 - **State comment** — create it with `add_issue_comment`. If the server has
   no tool to edit a comment, post a **new snapshot** at each boundary
   instead of editing — the current state is the most recently created

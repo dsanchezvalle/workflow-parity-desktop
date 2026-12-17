@@ -1,6 +1,7 @@
 ---
 name: code-review
 description: Review a plan (mode=plan, pre-implementation) or implemented code (mode=code, pre-merge). Use when the user says "review the plan", "review my code", or as part of the start orchestration.
+effort: high
 ---
 
 # code-review
@@ -29,6 +30,8 @@ Checks:
   `Verify` only (see analyze → *Completion contract*). A missing `Verify`,
   or one that is neither an executable command with an expected result nor
   an explicit `manual:` check, is a `REQUEST CHANGES` on its own.
+- **`Exec` line** — a missing or invalid one is a note, never a
+  `REQUEST CHANGES`: `start` falls back to the default for the effort.
 - **Rollback** — for E2/E3, the plan must say how to undo this if it breaks.
 - **Reuse** — is there a function, hook, or utility already in the repo that
   does most of this? If yes, name it.

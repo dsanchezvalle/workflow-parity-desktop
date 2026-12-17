@@ -57,6 +57,7 @@
       "Bash(gh api:*)",
 
       "Bash(bash .github/scripts/adversarial-review.sh:*)",
+      "Bash(bash .github/scripts/epic.sh:*)",
 
       "Bash(npm ci:*)",
       "Bash(npm run lint:*)",

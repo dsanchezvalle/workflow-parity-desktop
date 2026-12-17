@@ -1,0 +1,58 @@
+# CORE: agnostic
+# Keeps an epic (a `type/epic` parent issue with sub-issues) in line with its
+# children — see AGENTS.md → Macro triage:
+#   - a child opened with a `<!-- workflow:parent #N -->` marker but no native
+#     link (created from a session without a sub-issue tool) is linked;
+#   - the first child that starts moves the epic to `status: in progress`;
+#   - when the last child closes, the epic closes as done
+#     (`[epic] all children done`), listing children closed as not planned;
+#   - a child reopened after that reopens the epic. An epic closed by hand
+#     stays closed.
+#
+# Events made with GITHUB_TOKEN never trigger workflows, so the closes and
+# labels project-status.yml writes do not reach this workflow: that workflow
+# runs the same `epic.sh sync` itself. This one covers people and sessions
+# (closing or reopening a child by hand, `start` labelling a child).
+#
+# Board: updated through .github/scripts/project-status-set.sh when a
+# project number is configured (.github/project.env, or the legacy
+# PROJECT_NUMBER variable); labels-only otherwise.
+name: Epic Status
+
+on:
+  issues:
+    types: [opened, closed, reopened, labeled]
+
+permissions:
+  contents: read
+  issues: write
+  repository-projects: write
+
+jobs:
+  sync:
+    if: >
+      github.event.action != 'labeled'
+      || github.event.label.name == 'status: in progress'
+    runs-on: ubuntu-latest
+    steps:
+      # Default branch only: the script runs with `issues: write`.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Sync the parent epic
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECTS_TOKEN: ${{ secrets.PROJECTS_TOKEN }}
+          VAR_NUMBER: ${{ vars.PROJECT_NUMBER }}
+          ISSUE: ${{ github.event.issue.number }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NUMBER=""
+          if [ -f .github/project.env ]; then
+            NUMBER=$(grep -E '^PROJECT_NUMBER=' .github/project.env | head -n1 | cut -d= -f2- | tr -d '[:space:]')
+          fi
+          export PROJECT_NUMBER="${NUMBER:-$VAR_NUMBER}"
+          bash .github/scripts/epic.sh sync "$ISSUE"

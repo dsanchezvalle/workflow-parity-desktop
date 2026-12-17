@@ -59,6 +59,7 @@ on:
 permissions:
   contents: read
   issues: read
+  pull-requests: read
   repository-projects: write
 
 jobs:
@@ -109,46 +110,55 @@ jobs:
           fi
           echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve issue and Status column
+      - name: Resolve issues and Status column
         if: steps.project.outputs.number != ''
         id: target
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
           EVENT_ISSUE: ${{ github.event.issue.number }}
           EVENT_NODE_ID: ${{ github.event.issue.node_id }}
+          OPEN_LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
           PR_HEAD: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
           WR_HEAD: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          ISSUE=""
+          ISSUES=""
           NODE_ID=""
           STATUS=""
           case "$EVENT" in
             issues)
               if [ "$ACTION" = "opened" ]; then
-                STATUS="Backlog"
-              else
-                case "$LABEL" in
-                  "status: backlog")     STATUS="Backlog" ;;
-                  "status: ready")       STATUS="Ready" ;;
-                  "status: in progress") STATUS="In Progress" ;;
-                  "status: in review")   STATUS="In Review" ;;
-                  "status: done")        STATUS="Done" ;;
-                  "status: blocked")     STATUS="In Progress" ;;
-                  *)
-                    echo "::error::Status label '$LABEL' has no Status column mapping. Use the canonical labels from AGENTS.md → Required labels, or extend the mapping in this workflow." >&2
-                    exit 1
-                    ;;
-                esac
+                # An issue opened with a status label (a split piece whose
+                # plan was approved in the split) lands in that column.
+                LABEL="status: backlog"
+                IFS=',' read -r -a OPENED <<<"$OPEN_LABELS"
+                for L in "${OPENED[@]}"; do
+                  case "$L" in status:*) LABEL="$L" ;; esac
+                done
               fi
-              ISSUE="$EVENT_ISSUE"
+              case "$LABEL" in
+                "status: backlog")     STATUS="Backlog" ;;
+                "status: ready")       STATUS="Ready" ;;
+                "status: in progress") STATUS="In Progress" ;;
+                "status: in review")   STATUS="In Review" ;;
+                "status: done")        STATUS="Done" ;;
+                "status: blocked")     STATUS="In Progress" ;;
+                *)
+                  echo "::error::Status label '$LABEL' has no Status column mapping. Use the canonical labels from AGENTS.md → Required labels, or extend the mapping in this workflow." >&2
+                  exit 1
+                  ;;
+              esac
+              ISSUES="$EVENT_ISSUE"
               NODE_ID="$EVENT_NODE_ID"
               ;;
             pull_request|workflow_run)
               if [ "$EVENT" = "pull_request" ]; then
                 BRANCH="$PR_HEAD"
+                printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body"
                 if [ "$ACTION" = "closed" ]; then
                   STATUS="Done"   # merged-only: unmerged closes are filtered at the job `if`
                 else
@@ -157,23 +167,29 @@ jobs:
               else
                 BRANCH="$WR_HEAD"
                 STATUS="In Review"
+                gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --json body --jq '.[0].body // ""' \
+                  > "$RUNNER_TEMP/pr-body" 2>/dev/null || : > "$RUNNER_TEMP/pr-body"
               fi
               REST="${BRANCH#*/}"
               ISSUE="${REST%%-*}"
               if ! printf '%s' "$ISSUE" | grep -qE '^[0-9]+$'; then
                 echo "::notice::Branch '$BRANCH' carries no issue number — nothing to sync."
-                ISSUE=""
+              else
+                # Branch issue plus the delivery-group members the PR closes
+                # (AGENTS.md → Macro triage); falls back to the branch issue.
+                ISSUES="$(bash .github/scripts/epic.sh pr-issues "$BRANCH" "$RUNNER_TEMP/pr-body" | tr '\n' ' ')" || ISSUES="$ISSUE"
+                ISSUES="${ISSUES:-$ISSUE}"
               fi
               ;;
           esac
           {
-            echo "issue=$ISSUE"
+            echo "issues=$ISSUES"
             echo "node_id=$NODE_ID"
             echo "status=$STATUS"
           } >> "$GITHUB_OUTPUT"
 
       - name: Update Project v2 board
-        if: steps.project.outputs.number != '' && steps.target.outputs.issue != ''
+        if: steps.project.outputs.number != '' && steps.target.outputs.issues != ''
         env:
           # User-owned Project v2 boards are not accessible via the
           # default GITHUB_TOKEN. Repos using a personal-account board
@@ -182,27 +198,11 @@ jobs:
           GH_TOKEN: ${{ secrets.PROJECTS_TOKEN || secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           NUMBER: ${{ steps.project.outputs.number }}
-          ISSUE: ${{ steps.target.outputs.issue }}
-          ISSUE_NODE_ID: ${{ steps.target.outputs.node_id }}
+          ISSUES: ${{ steps.target.outputs.issues }}
+          EVENT_NODE_ID: ${{ steps.target.outputs.node_id }}
           STATUS: ${{ steps.target.outputs.status }}
         run: |
           set -euo pipefail
-
-          # PR-derived targets carry only the issue number; resolve the
-          # node id here.
-          if [ -z "$ISSUE_NODE_ID" ]; then
-            ISSUE_NODE_ID=$(gh api graphql -f query='
-              query($owner:String!,$name:String!,$num:Int!){
-                repository(owner:$owner,name:$name){
-                  issue(number:$num){ id }
-                }
-              }' -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F num="$ISSUE" \
-              --jq '.data.repository.issue.id')
-            if [ -z "$ISSUE_NODE_ID" ]; then
-              echo "::error::Issue #$ISSUE not found in $GITHUB_REPOSITORY" >&2
-              exit 1
-            fi
-          fi
 
           # The owner can be a user or an organization. Querying the
           # wrong GraphQL resolver errors the whole call, so detect the
@@ -255,28 +255,49 @@ jobs:
             exit 1
           fi
 
-          # Add the issue to the board, then set the column. The add
-          # mutation is idempotent: it returns the existing item id if
-          # the issue is already on the board.
-          ITEM_ID=$(gh api graphql -f query='
-            mutation($pid:ID!,$cid:ID!){
-              addProjectV2ItemById(input:{ projectId:$pid, contentId:$cid }){
-                item{ id }
-              }
-            }' -f pid="$PROJECT_ID" -f cid="$ISSUE_NODE_ID" \
-            --jq '.data.addProjectV2ItemById.item.id')
+          for ISSUE in $ISSUES; do
+            ISSUE_NODE_ID=""
+            # An issue event carries its node id; PR-derived targets do not.
+            [ "$ISSUE" != "$ISSUES" ] || ISSUE_NODE_ID="$EVENT_NODE_ID"
+            # PR-derived targets carry only the issue number; resolve the
+            # node id here.
+            if [ -z "$ISSUE_NODE_ID" ]; then
+              ISSUE_NODE_ID=$(gh api graphql -f query='
+                query($owner:String!,$name:String!,$num:Int!){
+                  repository(owner:$owner,name:$name){
+                    issue(number:$num){ id }
+                  }
+                }' -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F num="$ISSUE" \
+                --jq '.data.repository.issue.id')
+              if [ -z "$ISSUE_NODE_ID" ]; then
+                echo "::error::Issue #$ISSUE not found in $GITHUB_REPOSITORY" >&2
+                exit 1
+              fi
+            fi
 
-          if [ -z "$ITEM_ID" ]; then
-            echo "::error::Could not add issue #$ISSUE to project $OWNER/#$NUMBER" >&2
-            exit 1
-          fi
+            # Add the issue to the board, then set the column. The add
+            # mutation is idempotent: it returns the existing item id if
+            # the issue is already on the board.
+            ITEM_ID=$(gh api graphql -f query='
+              mutation($pid:ID!,$cid:ID!){
+                addProjectV2ItemById(input:{ projectId:$pid, contentId:$cid }){
+                  item{ id }
+                }
+              }' -f pid="$PROJECT_ID" -f cid="$ISSUE_NODE_ID" \
+              --jq '.data.addProjectV2ItemById.item.id')
 
-          gh api graphql -f query='
-            mutation($pid:ID!,$item:ID!,$field:ID!,$opt:String!){
-              updateProjectV2ItemFieldValue(
-                input:{ projectId:$pid, itemId:$item, fieldId:$field,
-                        value:{ singleSelectOptionId:$opt } }
-              ){ projectV2Item{ id } }
-            }' -f pid="$PROJECT_ID" -f item="$ITEM_ID" -f field="$FIELD_ID" -f opt="$OPTION_ID" >/dev/null
+            if [ -z "$ITEM_ID" ]; then
+              echo "::error::Could not add issue #$ISSUE to project $OWNER/#$NUMBER" >&2
+              exit 1
+            fi
 
-          echo "Project $OWNER/#$NUMBER: issue #$ISSUE -> Status='$STATUS'"
+            gh api graphql -f query='
+              mutation($pid:ID!,$item:ID!,$field:ID!,$opt:String!){
+                updateProjectV2ItemFieldValue(
+                  input:{ projectId:$pid, itemId:$item, fieldId:$field,
+                          value:{ singleSelectOptionId:$opt } }
+                ){ projectV2Item{ id } }
+              }' -f pid="$PROJECT_ID" -f item="$ITEM_ID" -f field="$FIELD_ID" -f opt="$OPTION_ID" >/dev/null
+
+            echo "Project $OWNER/#$NUMBER: issue #$ISSUE -> Status='$STATUS'"
+          done
