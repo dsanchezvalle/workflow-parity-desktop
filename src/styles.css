@@ -111,3 +111,29 @@ main {
 .pantry-name {
   flex: 1;
 }
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  font-size: 2.5rem;
+  font-weight: 700;
+  pointer-events: none;
+  animation: splash-out 0.3s ease-out 0.3s forwards;
+}
+
+@keyframes splash-out {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash {
+    display: none;
+  }
+}
