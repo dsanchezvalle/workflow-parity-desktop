@@ -87,3 +87,27 @@ main {
   padding: 2rem;
   font-size: 0.875rem;
 }
+
+.pantry-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.pantry-list {
+  list-style: none;
+  padding: 0;
+}
+
+.pantry-list li {
+  display: flex;
+  gap: 1rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid #eee;
+}
+
+.pantry-name {
+  flex: 1;
+}
