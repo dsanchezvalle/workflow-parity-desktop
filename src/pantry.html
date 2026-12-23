@@ -6,6 +6,7 @@
   <title>Pantry — Acme</title>
   <link rel="stylesheet" href="styles.css" />
   <script src="pantry-counters.js" defer></script>
+  <script src="pantry-add.js" defer></script>
 </head>
 <body>
   <header class="site-header">
@@ -20,7 +21,12 @@
       <div class="pantry-bar">
         <h1>Pantry</h1>
         <p>Expired: <strong id="count-expired">–</strong> · Expiring soon: <strong id="count-soon">–</strong></p>
+        <button id="add-open" class="btn-primary" type="button" aria-label="Add item">+</button>
       </div>
+      <form id="add-form" hidden>
+        <label>Item <input id="add-name" maxlength="60" autocomplete="off" required /></label>
+        <button type="submit">Add</button>
+      </form>
       <ul id="pantry-list" class="pantry-list">
         <li data-days-left="-3"><span class="pantry-name">Spinach</span> <span class="pantry-qty">×1</span> <span class="pantry-when">Expired 3 days ago</span></li>
         <li data-days-left="-1"><span class="pantry-name">Yogurt</span> <span class="pantry-qty">×2</span> <span class="pantry-when">Expired yesterday</span></li>
