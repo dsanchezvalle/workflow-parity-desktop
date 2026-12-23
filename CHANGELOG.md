@@ -1,6 +1,7 @@
 ## 2026-12-22
 
 - feat(pantry): add pantry page with sample list (#55)
+- feat: Show expired and expiring soon as two separate counters (#56)
 
 ## 2026-12-16
 
