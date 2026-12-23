@@ -1,3 +1,7 @@
+## 2026-12-22
+
+- feat(pantry): add pantry page with sample list (#55)
+
 ## 2026-12-16
 
 - chore: sync workflow-template (17 changes from upstream) (#43)
